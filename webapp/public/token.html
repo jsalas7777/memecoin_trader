@@ -70,9 +70,36 @@
         <p class="empty" id="fempty">Waiting for trades…</p>
       </section>
     </div>
+    <section class="wmap" aria-label="Wallet flow map">
+      <div class="wmap-head">
+        <div>
+          <h2>Wallet flow map</h2>
+          <div class="muted small">Buyers pour SOL into the coin from the left, sellers take SOL out to the right. River width = SOL. Each dot is a live trade.</div>
+        </div>
+        <div class="wmap-ctl">
+          <div class="seg" role="radiogroup" aria-label="Wallet map window" id="wmWin">
+            <button role="radio" data-v="60000" aria-checked="false">1m</button>
+            <button role="radio" data-v="300000" aria-checked="true">5m</button>
+            <button role="radio" data-v="900000" aria-checked="false">15m</button>
+            <button role="radio" data-v="1800000" aria-checked="false">30m</button>
+          </div>
+          <div class="seg" role="radiogroup" aria-label="Wallets per side" id="wmTop">
+            <button role="radio" data-v="10" aria-checked="false">Top 10</button>
+            <button role="radio" data-v="20" aria-checked="true">20</button>
+          </div>
+          <div class="seg" role="radiogroup" aria-label="Wallet side" id="wmMode">
+            <button role="radio" data-v="gross" aria-checked="true" title="Every wallet's buys on the left and sells on the right (a wallet can be on both sides)">Gross</button>
+            <button role="radio" data-v="net" aria-checked="false" title="Each wallet once, on the side of its net SOL: accumulating vs dumping">Net</button>
+          </div>
+        </div>
+      </div>
+      <div class="wm-stats" id="wmStats"></div>
+      <div class="wm-wrap" id="wmWrap"><canvas id="wmap" role="img" aria-label="Map of wallets sending SOL into and out of this coin"></canvas></div>
+    </section>
     <p class="foot" id="foot"></p>
     <div class="tip" id="tip" role="tooltip" hidden></div>
   </main>
   <script src="/token.js"></script>
+  <script src="/walletmap.js"></script>
 </body>
 </html>

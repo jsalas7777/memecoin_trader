@@ -85,6 +85,15 @@ Click a coin's name anywhere (board ranking, live trades, top coin, flow map) to
   Δ = buy − sell volume. The block outline is green or red like a candle. Blocks widen
   automatically (zoom with the wheel), and hovering a row shows its buys and sells. The volume
   pane switches to delta per block plus a cumulative delta line.
+- **Wallet flow map** (below the chart): buyer wallets on the left send SOL into the coin, seller
+  wallets on the right take SOL out. River width = SOL, and each live trade travels its wallet's
+  river as a dot. Window 1m / 5m / 15m / 30m, top 10 or 20 wallets per side (the rest are grouped
+  as "+N more wallets"). **Gross** shows every wallet's buys and sells (⇄ = wallet traded both
+  ways). **Net** puts each wallet once, on the side of its net SOL (accumulating vs dumping).
+  Above it: buyers, sellers, wallets that did both, SOL in / out / net, and the share of buy SOL
+  from the top 5 buyers (flagged when ≥ 50%: a few wallets are carrying the buying). Hover a
+  wallet for bought / sold / net, average buy MC and when it was active; click to open it on
+  GMGN. Follows the "Net bot round trips" setting.
 - In live mode, a coin that goes quiet stays on screen: the chart parks on its last block with
   trades and the title says how long ago the last trade was.
 - **Net bot round trips** (on by default): a transaction that buys and sells the coin counts

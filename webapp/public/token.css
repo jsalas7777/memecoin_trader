@@ -33,3 +33,15 @@
 .tok-txt h1 { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .gmgn-btn { font-size: 13px; font-weight: 600; letter-spacing: 0; color: #0b0d12; background: #8ff0a4; border-radius: 8px; padding: 5px 12px; text-decoration: none; margin-left: 6px; }
 .gmgn-btn:hover { background: #b6f7c3; }
+
+/* wallet flow map */
+.wmap { margin-top: 12px; background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+.wmap-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; padding: 12px 14px 8px; }
+.wmap h2 { font-size: 15px; margin: 0 0 2px; }
+.wmap-ctl { display: flex; gap: 8px; flex-wrap: wrap; }
+.wm-stats { display: flex; gap: 18px; flex-wrap: wrap; padding: 0 14px 10px; font-size: 13px; color: var(--text-secondary); }
+.wm-stats b { color: var(--text-primary); font-weight: 600; }
+.wm-stats .warn b { color: var(--warning); }
+.wm-wrap { background: radial-gradient(ellipse at 50% 40%, #121826 0%, #0b0d12 75%); border-top: 1px solid var(--grid); }
+#wmap { display: block; width: 100%; }
+#wmap.hot { cursor: pointer; }

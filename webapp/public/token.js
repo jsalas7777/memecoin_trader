@@ -112,7 +112,7 @@ function connect() {
     if (d.meta) setMeta(d.meta);
     if (d.solUsd) solUsd = d.solUsd;
     if (d.holders?.length) { holders.push(...d.holders); dataDirty = true; }
-    if (d.trades?.length) { addTrades(d.trades); renderFeed(false, d.trades); }
+    if (d.trades?.length) { addTrades(d.trades); renderFeed(false, d.trades); window.walletMapTrades?.(d.trades); }
     if (view.live) drawDirty = true;
   };
   es.onerror = () => { connected = false; renderStatus(); };
