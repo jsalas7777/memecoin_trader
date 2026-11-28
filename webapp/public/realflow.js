@@ -9,6 +9,8 @@
 //   wash       its wallet keeps buying and selling this coin and ends roughly flat
 //   sandwich   its wallet bought and sold the coin in the same block around someone else's trade
 //   bundle     one of several fresh wallets buying near-identical amounts in the same block
+//   hfbot      its wallet is a high-frequency bot across all coins (opts.botWallets, found by
+//              the server: 15+ coins or 60+ trades in a minute, which no person does)
 // The SOL that round trips cancel out is bot volume too.
 (function (root) {
   const RULES = {
@@ -19,6 +21,8 @@
     washMaxNetShare: 0.15, // |buys - sells| / (buys + sells)
     bundleMinWallets: 4,
     bundleSizeTol: 0.02, // sizes within 2% of each other
+    hfCoinsPerMin: 15, // high-frequency bot: distinct coins traded in the last minute
+    hfTradesPerMin: 60, // ... or trades in the last minute
   };
   const REASONS = {
     roundtrip: "bought and sold in one transaction",
@@ -26,9 +30,11 @@
     wash: "wash wallet: keeps trading both ways, ends flat",
     sandwich: "sandwich bot: bought and sold around another trade in the same block",
     bundle: "bundle: several fresh wallets bought the same size in the same block",
+    hfbot: "high-frequency bot: trades dozens of coins or 60+ times a minute",
   };
 
-  function classify(trades, rules = RULES) {
+  // opts.botWallets: wallets known to be bots from activity across all coins (has(user))
+  function classify(trades, rules = RULES, opts = {}) {
     // 1. net each transaction
     const bySig = new Map();
     for (const tr of trades) {
@@ -55,7 +61,8 @@
     }
     units.sort((a, b) => a.t - b.t);
 
-    // 2. dust
+    // 2. high-frequency bots, then dust
+    if (opts.botWallets) for (const u of units) if (!u.reason && opts.botWallets.has(u.user)) u.reason = "hfbot";
     for (const u of units) if (!u.reason && u.sol < rules.dustSol) u.reason = "dust";
 
     // 3. wash wallets

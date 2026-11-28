@@ -1,11 +1,13 @@
 // Wallet flow map on the token page: buyer wallets (left) -> coin (middle) -> seller wallets (right).
-// River width = SOL. Uses token.js globals: trades, flowTrades, netRT, meta, solUsd, priceSol,
+// River width = SOL. Bot wallets are left out with "Real flow only", and greyed when it is off.
+// Uses token.js globals: trades, flowTrades, ensureCL, realOnly, meta, solUsd, priceSol,
 // fromSol, fmtVal, fmtSol, fmtInt, fmtClock, showTip, hideTip, esc, short, C.
 (() => {
   const cv = document.getElementById("wmap");
   const ctx = cv.getContext("2d");
   const box = document.getElementById("wmWrap");
   const BUY = [61, 155, 255], BUY_CORE = [200, 230, 255], SELL = [255, 90, 95], SELL_CORE = [255, 205, 205];
+  const GREY = [141, 147, 161], GREY_CORE = [190, 194, 204];
   const rgba = (c, a) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
 
   let win = 300_000, topN = 20, side = "gross";
@@ -29,7 +31,7 @@
   seg("wmWin", (v) => (win = Number(v)));
   seg("wmTop", (v) => (topN = Number(v)));
   seg("wmMode", (v) => (side = v));
-  document.getElementById("netRT").addEventListener("change", () => setTimeout(build, 0));
+  document.getElementById("realOnly").addEventListener("change", () => setTimeout(build, 0));
 
   // ---------------------------------------------------------------- aggregate
   function build() {
@@ -67,6 +69,7 @@
       L: pack(left), R: pack(right),
       buyers: buyers.length, sellers: all.filter((a) => a.sell > 0).length,
       both: all.filter((a) => a.buy > 0 && a.sell > 0).length,
+      bots: all.filter((a) => ensureCL().botUsers.has(a.user)).length,
       totalIn, totalOut,
       top5: totalIn ? buyers.slice(0, 5).reduce((s, a) => s + a.buy, 0) / totalIn : 0,
       biggest: buyers[0],
@@ -85,6 +88,7 @@
       <span><b>${fmtInt(A.buyers)}</b> buyers</span>
       <span><b>${fmtInt(A.sellers)}</b> sellers</span>
       <span><b>${fmtInt(A.both)}</b> did both</span>
+      ${realOnly ? "" : `<span><b>${fmtInt(A.bots)}</b> bot wallets (grey)</span>`}
       <span><b style="color:${C.buy}">${fmtSol(A.totalIn)}</b> SOL in · <b style="color:${C.sell}">${fmtSol(A.totalOut)}</b> out · net <b style="color:${net >= 0 ? C.buy : C.sell}">${net >= 0 ? "+" : "−"}${fmtSol(Math.abs(net))}</b></span>
       <span class="${conc ? "warn" : ""}" title="Share of all buy SOL that came from the 5 biggest buyers">Top 5 buyers = <b>${Math.round(A.top5 * 100)}%</b> of buy SOL${conc ? " · concentrated" : ""}</span>
       ${A.biggest ? `<span>Biggest buyer <b>${fmtSol(A.biggest.buy)}</b> SOL</span>` : ""}`;
@@ -139,7 +143,8 @@
   window.walletMapTrades = (list) => {
     const per = new Map(); // one dot per transaction and wallet, sized by its net SOL
     for (const t of list) {
-      const k = netRT ? t.sig + t.user : t.id;
+      if (realOnly && ensureCL().botUsers.has(t.user)) continue;
+      const k = realOnly ? t.sig + t.user : t.id;
       const x = per.get(k) || per.set(k, { user: t.user, net: 0 }).get(k);
       x.net += t.buy ? t.sol : -t.sol;
     }
@@ -205,7 +210,8 @@
       const a = dim(s);
       if (a < 0.01 || s.w < 0.25) continue;
       const p = path(ends(s));
-      const col = s.side === "L" ? BUY : SELL, core = s.side === "L" ? BUY_CORE : SELL_CORE, hot = focus === s.key;
+      const isBot = !s.d?.other && s.d && ensureCL().botUsers.has(s.d.a.user);
+      const col = isBot ? GREY : s.side === "L" ? BUY : SELL, core = isBot ? GREY_CORE : s.side === "L" ? BUY_CORE : SELL_CORE, hot = focus === s.key;
       ctx.globalCompositeOperation = "lighter";
       ctx.lineWidth = s.w + 12; ctx.strokeStyle = rgba(col, (hot ? 0.12 : 0.05) * a); ctx.stroke(p);
       ctx.lineWidth = s.w + 4; ctx.strokeStyle = rgba(col, (hot ? 0.2 : 0.1) * a); ctx.stroke(p);
@@ -269,10 +275,11 @@
       ctx.fillStyle = s.side === "L" ? rgba(BUY, 0.9) : rgba(SELL, 0.9);
       if (s.side === "L") ctx.fillRect(x + w - 3, y + 3, 2, h - 6); else ctx.fillRect(x + 1, y + 3, 2, h - 6);
       ctx.textBaseline = "middle";
+      const botReason = !d.other && ensureCL().botUsers.get(d.a.user);
       const val = `${fmtSol(d.v)} SOL`;
       ctx.font = "600 11.5px ui-sans-serif, system-ui, sans-serif";
       const vw = ctx.measureText(val).width;
-      ctx.textAlign = "right"; ctx.fillStyle = s.side === "L" ? rgba(BUY, 1) : rgba(SELL, 1);
+      ctx.textAlign = "right"; ctx.fillStyle = botReason ? rgba(GREY, 1) : s.side === "L" ? rgba(BUY, 1) : rgba(SELL, 1);
       ctx.fillText(val, x + w - 9, s.y);
       ctx.textAlign = "left";
       if (d.other) {
@@ -280,11 +287,15 @@
         ctx.fillText(`+${fmtInt(d.n)} more wallets`, x + 9, s.y);
       } else {
         ctx.fillStyle = C.text; ctx.font = "11.5px ui-monospace, SFMono-Regular, Menlo, monospace";
-        const label = short(d.a.user);
-        ctx.fillText(label, x + 9, s.y);
+        const label = botReason ? `${short(d.a.user)} · ${REASON_SHORT[botReason] || "bot"}` : short(d.a.user);
+        if (botReason) ctx.fillStyle = C.muted;
+        const room = w - 18 - vw - 8;
+        let shown = label;
+        while (shown.length > 4 && ctx.measureText(shown).width > room) shown = shown.slice(0, -2) + "…";
+        ctx.fillText(shown, x + 9, s.y);
         // both sides in gross mode
-        if (side === "gross" && d.a.buy > 0 && d.a.sell > 0) {
-          const lw = ctx.measureText(label).width;
+        if (!botReason && side === "gross" && d.a.buy > 0 && d.a.sell > 0) {
+          const lw = ctx.measureText(shown).width;
           if (x + 9 + lw + 18 < x + w - 9 - vw) { ctx.fillStyle = C.muted; ctx.font = "11px ui-sans-serif, system-ui, sans-serif"; ctx.fillText("⇄", x + 13 + lw, s.y); }
         }
       }
@@ -323,6 +334,7 @@
     const entry = a.bTok > 0 ? fromSol(a.bSol / (a.bTok / 10 ** (meta?.decimals ?? 6))) : null;
     showTip(e, `
       <div class="mono">${a.user}</div>
+      ${ensureCL().botUsers.has(a.user) ? `<div style="margin-top:4px;color:${C.muted}">⚠ Flagged as bot: ${RealFlow.REASONS[ensureCL().botUsers.get(a.user)] || "mostly bot activity"}</div>` : ""}
       <div class="line" style="margin-top:6px"><span class="k"><i class="sw buy"></i> Bought</span><span><b>${fmtSol(a.buy)} SOL</b> · ${fmtInt(a.nb)} buys</span></div>
       <div class="line"><span class="k"><i class="sw sell"></i> Sold</span><span><b>${fmtSol(a.sell)} SOL</b> · ${fmtInt(a.ns)} sells</span></div>
       <div class="line"><span class="k">Net</span><b style="color:${net >= 0 ? C.buy : C.sell}">${net >= 0 ? "+" : "−"}${fmtSol(Math.abs(net))} SOL</b></div>

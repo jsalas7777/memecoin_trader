@@ -12,6 +12,9 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import "./public/realflow.js"; // defines globalThis.RealFlow (shared with the token page)
+
+const RF = globalThis.RealFlow;
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 loadDotEnv(path.join(ROOT, ".env"));
@@ -63,6 +66,7 @@ const meta = new Map(); // mint -> {symbol, name, image} | null (lookup failed)
 const metaQueue = new Set();
 const flowBuckets = new Map(); // epoch second -> Map(mint -> {b, s, nb, ns, amm})
 const hist = new Map(); // mint -> every trade of the last HISTORY_MIN minutes (for token pages)
+const dirtyMints = new Set(); // coins with new trades since the last real-flow classification
 const tokenWatch = new Map(); // mint -> {clients:Set, outbox:[], holders:[{t,n}], lastViewer, nextHolderAt, busy}
 const flowTx = new Map(); // signature+mint -> {sec, net, t}: net SOL of that tx for that coin
 const stats = { connected: false, msgs: 0, msgRate: 0, lastMsgAt: 0, error: "", since: Date.now() };
@@ -92,7 +96,7 @@ function connect() {
     if (d.error) { stats.error = d.error.message || JSON.stringify(d.error); console.error("[ws] error:", stats.error); return; }
     if (d.id) { subIds.set(d.result, d.id); return; }
     const v = d.params?.result?.value;
-    if (v) onLogs(v);
+    if (v) onLogs(v, d.params.result.context?.slot);
   };
   ws.onerror = (e) => { stats.error = e.message || "websocket error"; };
   ws.onclose = (e) => {
@@ -108,24 +112,34 @@ setInterval(() => {
   if (stats.connected && Date.now() - stats.lastMsgAt > 30_000) { stats.error = "no data for 30s"; ws.close(); }
 }, 5000);
 
-function onLogs(v) {
+function onLogs(v, slot) {
   if (v.err) return; // failed tx: no trade happened
   const now = Date.now();
   if (seenSigs.has(v.signature)) return;
   seenSigs.set(v.signature, now);
 
+  // Track which program is running: other programs in the same transaction (pump.fun forks,
+  // aggregators) can emit events with the same Anchor name and discriminator, but a different
+  // layout. Only decode events emitted while pump.fun / PumpSwap itself is running.
+  const stack = [];
   for (const line of v.logs) {
+    if (line.startsWith("Program ") && !line.startsWith("Program data: ") && !line.startsWith("Program log: ")) {
+      const m = line.match(/^Program (\w+) (invoke|success|failed)/);
+      if (m) { if (m[2] === "invoke") stack.push(m[1]); else stack.pop(); }
+      continue;
+    }
     if (!line.startsWith("Program data: ")) continue;
+    const running = stack.at(-1);
     let b;
     try { b = Buffer.from(line.slice(14), "base64"); } catch { continue; }
     if (b.length < 8) continue;
     const disc = b.toString("hex", 0, 8);
-    if (disc === D_PUMP_TRADE && b.length >= 97) {
+    if (disc === D_PUMP_TRADE && b.length >= 97 && running === PUMP_FUN) {
       // mint[8..40] sol_amount u64[40] token_amount u64[48] is_buy u8[56] user[57..89]
-      record({ t: now, sig: v.signature, mint: b58(b.subarray(8, 40)), buy: b[56] === 1, sol: Number(b.readBigUInt64LE(40)) / 1e9, tok: Number(b.readBigUInt64LE(48)), user: b58(b.subarray(57, 89)), venue: "pump" });
-    } else if ((disc === D_AMM_BUY || disc === D_AMM_SELL) && b.length >= 184) {
+      record({ t: now, slot, sig: v.signature, mint: b58(b.subarray(8, 40)), buy: b[56] === 1, sol: Number(b.readBigUInt64LE(40)) / 1e9, tok: Number(b.readBigUInt64LE(48)), user: b58(b.subarray(57, 89)), venue: "pump" });
+    } else if ((disc === D_AMM_BUY || disc === D_AMM_SELL) && b.length >= 184 && running === PUMP_SWAP) {
       // timestamp[8] base_amount[16] ... quote_amount[64] ... pool[120..152] user[152..184]
-      const ev = { t: now, sig: v.signature, poolBuy: disc === D_AMM_BUY, base: Number(b.readBigUInt64LE(16)), quote: Number(b.readBigUInt64LE(64)), user: b58(b.subarray(152, 184)) };
+      const ev = { t: now, slot, sig: v.signature, poolBuy: disc === D_AMM_BUY, base: Number(b.readBigUInt64LE(16)), quote: Number(b.readBigUInt64LE(64)), user: b58(b.subarray(152, 184)) };
       const pool = b58(b.subarray(120, 152));
       const info = poolMint.get(pool);
       if (info) recordAmm(ev, info);
@@ -143,13 +157,14 @@ function recordAmm(ev, info) {
   const buy = info.solIsBase ? !ev.poolBuy : ev.poolBuy;
   const sol = info.solIsBase ? ev.base / 1e9 : info.solIsQuote ? ev.quote / 1e9 : 0;
   const tok = info.solIsBase ? ev.quote : ev.base; // raw token units (divide by 10^decimals)
-  record({ t: ev.t, sig: ev.sig, mint: info.mint, buy, sol, tok, user: ev.user, venue: "pumpswap" });
+  record({ t: ev.t, slot: ev.slot, sig: ev.sig, mint: info.mint, buy, sol, tok, user: ev.user, venue: "pumpswap" });
 }
 
 const outbox = []; // trades not yet sent to browsers (the live trade list)
 let nextId = 1;
+const NOT_MEMECOINS = new Set([WSOL, "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v" /* USDC */, "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB" /* USDT */]);
 function record(tr) {
-  if (tr.mint === WSOL) return;
+  if (NOT_MEMECOINS.has(tr.mint)) return;
   tr.id = nextId++;
   tr.sol = +tr.sol.toFixed(6);
   trades.push(tr);
@@ -158,6 +173,7 @@ function record(tr) {
   let h = hist.get(tr.mint);
   if (!h) hist.set(tr.mint, (h = []));
   h.push(tr);
+  dirtyMints.add(tr.mint);
   const watch = tokenWatch.get(tr.mint);
   if (watch && watch.clients.size && watch.outbox.length < 5000) watch.outbox.push(tr);
 }
@@ -192,6 +208,60 @@ function pruneFlow(nowSec) {
   for (const [key, v] of flowTx) { if (nowSec * 1000 - v.t > KEEP_MS) flowTx.delete(key); else break; }
 }
 
+// ---------------------------------------------------------------- real flow
+// Once a second, re-classify the recent trades of every coin that traded (realflow.js) and
+// write the result onto each trade: rv = signed real SOL it carries (+ buy, - sell), ru = 1 if
+// it carries one real transaction, bot = why it is bot activity. A wallet can turn out to be a
+// wash wallet later, so its earlier trades are re-labelled too.
+setInterval(() => {
+  const mints = [...dirtyMints];
+  dirtyMints.clear();
+  for (const mint of mints) {
+    const h = hist.get(mint);
+    if (!h) continue;
+    for (const tr of h) { tr.rv = 0; tr.ru = 0; tr.bot = null; tr.cls = true; }
+    for (const u of RF.classify(h, RF.RULES, { botWallets }).units) {
+      const carrier = u.legs[u.legs.length - 1];
+      if (u.reason) for (const leg of u.legs) leg.bot = u.reason;
+      else {
+        carrier.rv = u.buy ? u.sol : -u.sol;
+        carrier.ru = 1;
+        for (const leg of u.legs) if (leg !== carrier) leg.bot = "roundtrip";
+      }
+    }
+  }
+}, 1000);
+
+// High-frequency bots: wallets that traded 15+ coins or made 60+ trades in the last minute,
+// across all coins (one wallet was ~10% of all trades). Flagged for 10 minutes.
+const botWallets = new Map(); // wallet -> {until, coins, trades}
+setInterval(() => {
+  const now = Date.now();
+  const per = new Map();
+  for (const tr of trades) { // last 60s
+    let x = per.get(tr.user);
+    if (!x) per.set(tr.user, (x = { coins: new Set(), n: 0 }));
+    x.coins.add(tr.mint);
+    x.n++;
+  }
+  for (const [user, x] of per) {
+    if (x.coins.size >= RF.RULES.hfCoinsPerMin || x.n >= RF.RULES.hfTradesPerMin) {
+      if (!botWallets.has(user)) for (const m of x.coins) dirtyMints.add(m); // re-label their trades
+      botWallets.set(user, { until: now + 10 * 60_000, coins: x.coins.size, trades: x.n });
+    }
+  }
+  for (const [user, x] of botWallets) if (x.until < now) botWallets.delete(user);
+}, 5000);
+// the flagged bot wallets that traded this coin (sent to its token page)
+function botWalletsFor(mint) {
+  const out = new Set();
+  for (const tr of hist.get(mint) || []) if (botWallets.has(tr.user)) out.add(tr.user);
+  return [...out];
+}
+
+// Real part of a trade. Trades not classified yet (under a second old) count as real for now.
+const realOf = (tr) => (tr.cls ? tr : { rv: tr.buy ? tr.sol : -tr.sol, ru: 1 });
+
 // Per window: SOL that flowed into each coin (buys) and out of it (sells).
 // Sends the coins with the most total flow plus the biggest net inflows and net outflows.
 function flowSnapshot() {
@@ -203,6 +273,24 @@ function flowSnapshot() {
   const tot = { in: 0, out: 0, trades: 0 };
   const windows = {};
   const shown = new Set();
+  // real flow per window, from the per-coin trade history
+  const real = Object.fromEntries(FLOW_WINDOWS.map((w) => [w, { map: new Map(), in: 0, out: 0 }]));
+  const maxAge = FLOW_WINDOWS.at(-1) * 1000;
+  for (const [mint, h] of hist) {
+    for (let i = h.length - 1; i >= 0; i--) {
+      const age = now - h[i].t;
+      if (age >= maxAge) break;
+      const rv = realOf(h[i]).rv;
+      if (!rv) continue;
+      for (const w of FLOW_WINDOWS) {
+        if (age >= w * 1000) continue;
+        const R = real[w];
+        let x = R.map.get(mint);
+        if (!x) R.map.set(mint, (x = { rin: 0, rout: 0 }));
+        if (rv > 0) { x.rin += rv; R.in += rv; } else { x.rout -= rv; R.out -= rv; }
+      }
+    }
+  }
   let si = 0;
   for (const w of FLOW_WINDOWS) {
     // window w covers the current (partial) second and the w-1 seconds before it
@@ -216,14 +304,19 @@ function flowSnapshot() {
       si++;
     }
     const all = [...acc.values()].filter((r) => r.in + r.out > 1e-6);
+    for (const r of all) { const x = real[w].map.get(r.mint); r.rin = x?.rin || 0; r.rout = x?.rout || 0; }
     const pick = new Map();
     const take = (arr, n) => arr.slice(0, n).forEach((r) => pick.set(r.mint, r));
     take([...all].sort((a, b) => b.in + b.out - (a.in + a.out)), 40);
     take([...all].sort((a, b) => b.in - b.out - (a.in - a.out)), 25);
     take([...all].sort((a, b) => a.in - a.out - (b.in - b.out)), 25);
-    const rows = [...pick.values()].map((r) => ({ mint: r.mint, in: +Math.max(0, r.in).toFixed(4), out: +Math.max(0, r.out).toFixed(4), buys: r.buys, sells: r.sells, venue: r.amm ? "pumpswap" : "pump" }));
+    // the same lists by real flow (bots removed), for the map's "Real flow only" switch
+    take([...all].sort((a, b) => b.rin + b.rout - (a.rin + a.rout)), 40);
+    take([...all].sort((a, b) => b.rin - b.rout - (a.rin - a.rout)), 25);
+    take([...all].sort((a, b) => a.rin - a.rout - (b.rin - b.rout)), 25);
+    const rows = [...pick.values()].map((r) => ({ mint: r.mint, in: +Math.max(0, r.in).toFixed(4), out: +Math.max(0, r.out).toFixed(4), rin: +r.rin.toFixed(4), rout: +r.rout.toFixed(4), buys: r.buys, sells: r.sells, venue: r.amm ? "pumpswap" : "pump" }));
     rows.forEach((r) => shown.add(r.mint));
-    windows[w] = { coins: all.length, in: +tot.in.toFixed(4), out: +tot.out.toFixed(4), trades: tot.trades, covered: Math.min(w, Math.floor((now - stats.since) / 1000)), rows };
+    windows[w] = { coins: all.length, in: +tot.in.toFixed(4), out: +tot.out.toFixed(4), rin: +real[w].in.toFixed(4), rout: +real[w].out.toFixed(4), realCoins: real[w].map.size, trades: tot.trades, covered: Math.min(w, Math.floor((now - stats.since) / 1000)), rows };
   }
   return { now, status: statusInfo(), windows, meta: metaForTop(shown) };
 }
@@ -343,7 +436,12 @@ function snapshot() {
       if (age >= w * 1000) return;
       const m = perWindow[wi];
       let c = m.get(tr.mint);
-      if (!c) m.set(tr.mint, (c = { mint: tr.mint, sigs: new Set(), buySigs: new Set(), sellSigs: new Set(), traders: new Set(), sol: 0, venues: new Set() }));
+      if (!c) m.set(tr.mint, (c = { mint: tr.mint, sigs: new Set(), buySigs: new Set(), sellSigs: new Set(), traders: new Set(), sol: 0, realSol: 0, realTx: 0, clsSol: 0, venues: new Set() }));
+      if (tr.cls) { // real % only over trades the classifier has seen (it runs every second)
+        c.clsSol += tr.sol;
+        c.realSol += Math.abs(tr.rv);
+        c.realTx += tr.ru;
+      }
       c.sigs.add(tr.sig);
       (tr.buy ? c.buySigs : c.sellSigs).add(tr.sig);
       c.traders.add(tr.user);
@@ -355,12 +453,13 @@ function snapshot() {
   const windows = {};
   const shown = new Set();
   WINDOWS.forEach((w, wi) => {
-    const rows = [...perWindow[wi].values()]
-      .map((c) => ({ mint: c.mint, tx: c.sigs.size, buys: c.buySigs.size, sells: c.sellSigs.size, traders: c.traders.size, sol: +c.sol.toFixed(6), venue: c.venues.has("pumpswap") ? "pumpswap" : "pump" }))
-      .sort((a, b) => b.tx - a.tx || b.sol - a.sol)
-      .slice(0, TOP_N);
+    const all = [...perWindow[wi].values()]
+      .map((c) => ({ mint: c.mint, tx: c.sigs.size, buys: c.buySigs.size, sells: c.sellSigs.size, traders: c.traders.size, sol: +c.sol.toFixed(6), realSol: +c.realSol.toFixed(6), clsSol: +c.clsSol.toFixed(6), realTx: c.realTx, venue: c.venues.has("pumpswap") ? "pumpswap" : "pump" }));
+    const rows = [...all].sort((a, b) => b.tx - a.tx || b.sol - a.sol).slice(0, TOP_N);
+    const rowsReal = [...all].sort((a, b) => b.realTx - a.realTx || b.realSol - a.realSol).slice(0, TOP_N);
     rows.forEach((r) => shown.add(r.mint));
-    windows[w] = { coins: perWindow[wi].size, tx: new Set(trades.filter((t) => now - t.t < w * 1000).map((t) => t.sig)).size, rows };
+    rowsReal.forEach((r) => shown.add(r.mint));
+    windows[w] = { coins: perWindow[wi].size, tx: new Set(trades.filter((t) => now - t.t < w * 1000).map((t) => t.sig)).size, realTx: all.reduce((s, r) => s + r.realTx, 0), rows, rowsReal };
   });
 
   const metaOut = metaForTop(shown);
@@ -431,7 +530,7 @@ setInterval(() => {
   }
 }, 10_000);
 
-const compact = (tr) => ({ id: tr.id, t: tr.t, sig: tr.sig, buy: tr.buy, sol: tr.sol, tok: tr.tok, user: tr.user, venue: tr.venue });
+const compact = (tr) => ({ id: tr.id, t: tr.t, slot: tr.slot, sig: tr.sig, buy: tr.buy, sol: tr.sol, tok: tr.tok, user: tr.user, venue: tr.venue });
 
 function watchOf(mint) {
   let w = tokenWatch.get(mint);
@@ -445,6 +544,7 @@ setInterval(() => {
     if (!w.clients.size) { w.outbox.length = 0; continue; }
     const fresh = w.outbox.splice(0);
     const msg = { now: Date.now(), trades: fresh.map(compact), solUsd: gmgnState.solUsd };
+    if ((w.tick = (w.tick || 0) + 1) % 8 === 0) msg.botWallets = botWalletsFor(mint); // every 2s
     if (w.newHolders?.length) { msg.holders = w.newHolders; w.newHolders = []; }
     if (meta.get(mint) && !w.metaSent) { msg.meta = meta.get(mint); w.metaSent = true; }
     const payload = `data: ${JSON.stringify(msg)}\n\n`;
@@ -558,6 +658,7 @@ http
         holders: w.holders,
         meta: meta.get(mint) || null,
         solUsd: gmgnState.solUsd,
+        botWallets: botWalletsFor(mint),
       };
       res.write(`event: init\ndata: ${JSON.stringify(init)}\n\n`);
       w.clients.add(res);

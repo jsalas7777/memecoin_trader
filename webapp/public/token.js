@@ -19,6 +19,7 @@ const BAR_W = { 1: 6, 30: 9, 60: 10, 360: 14 };
 
 const C = {
   up: "#2ebd85", down: "#f6465d", buy: "#3d9bff", sell: "#ff5a5f",
+  bot: "rgba(141,147,161,0.55)", real: "#7ee0a1",
   text: "#eef0f4", muted: "#8d93a1", grid: "#1d212b", border: "#232733", bg: "#12151c", holders: "#c8a2ff",
 };
 
@@ -29,12 +30,22 @@ let coverFrom = 0;
 let historyMin = 30;
 let trades = []; // time order
 const tradeIds = new Set();
-const sigSides = new Map(); // signature -> {b, s}: did this tx buy and/or sell the coin
+let tradesVer = 0; // bumps whenever trades change (re-run the real-flow classifier)
+let CL = null; // real-flow classification of `trades` (see ensureCL)
+let botWallets = new Set(); // high-frequency bot wallets (from the server, across all coins)
+function setBotWallets(list) {
+  if (!list) return;
+  const next = new Set(list);
+  if (next.size === botWallets.size && [...next].every((u) => botWallets.has(u))) return;
+  botWallets = next;
+  tradesVer++;
+  dataDirty = true;
+}
 let holders = []; // [{t, n}]
 let resKey = "1";
 let mode = "candles"; // or "flow"
 let unit = "mc";
-let netRT = true;
+let realOnly = true; // footprint, delta, KPIs and wallet map use real flow only
 const gm = {}; // resKey -> {list, at, loading, error}
 let D = null; // derived bars
 let dataDirty = true;
@@ -79,7 +90,7 @@ const toggleFlow = () => {
   drawDirty = true;
 };
 $("flowBtn").onclick = toggleFlow;
-$("netRT").onchange = (e) => { netRT = e.target.checked; dataDirty = true; };
+$("realOnly").onchange = (e) => { realOnly = e.target.checked; dataDirty = true; };
 $("liveBtn").onclick = goLive;
 document.addEventListener("keydown", (e) => {
   if (e.target.closest("input, textarea")) return;
@@ -97,9 +108,10 @@ function connect() {
     historyMin = d.historyMin;
     if (d.meta) setMeta(d.meta);
     solUsd = d.solUsd ?? solUsd;
-    trades = []; tradeIds.clear(); sigSides.clear();
+    trades = []; tradeIds.clear();
     addTrades(d.trades);
     holders = d.holders || [];
+    setBotWallets(d.botWallets);
     connected = true;
     lastMsgAt = Date.now();
     dataDirty = true;
@@ -112,6 +124,7 @@ function connect() {
     if (d.meta) setMeta(d.meta);
     if (d.solUsd) solUsd = d.solUsd;
     if (d.holders?.length) { holders.push(...d.holders); dataDirty = true; }
+    setBotWallets(d.botWallets);
     if (d.trades?.length) { addTrades(d.trades); renderFeed(false, d.trades); window.walletMapTrades?.(d.trades); }
     if (view.live) drawDirty = true;
   };
@@ -124,11 +137,10 @@ function addTrades(list) {
     if (tradeIds.has(t.id)) continue;
     tradeIds.add(t.id);
     trades.push(t);
-    const sd = sigSides.get(t.sig) || sigSides.set(t.sig, { b: false, s: false }).get(t.sig);
-    t.buy ? (sd.b = true) : (sd.s = true);
     added = true;
   }
   if (!added) return;
+  tradesVer++;
   // AMM trades can arrive a little late (pool lookup), so keep time order
   for (let i = trades.length - 1; i > 0 && trades[i].t < trades[i - 1].t; i--) [trades[i], trades[i - 1]] = [trades[i - 1], trades[i]];
   dataDirty = true;
@@ -177,31 +189,64 @@ function aggregate(list, res) {
 const dec = () => meta?.decimals ?? 6;
 const supply = () => meta?.supply || 1e9;
 const usd = () => solUsd > 0;
-const priceSol = (t) => (t.tok > 0 ? t.sol / (t.tok / 10 ** dec()) : null);
+// SOL per token. Tiny trades are skipped: SOL is rounded to 6 decimals, so their price is noise.
+const MIN_PRICE_SOL = 0.0001;
+const priceSol = (t) => (t.tok > 0 && t.sol >= MIN_PRICE_SOL ? t.sol / (t.tok / 10 ** dec()) : null);
 // display value of a SOL-per-token price (MC or price, USD when we know SOL/USD)
 const fromSol = (p) => p * (usd() ? solUsd : 1) * (unit === "mc" ? supply() : 1);
 const fromUsd = (p) => p * (unit === "mc" ? supply() : 1);
 const volOf = (sol) => sol * (usd() ? solUsd : 1);
 
-// Bots buy and sell the coin in one transaction; with "net" on, such a transaction becomes
-// one trade of its net SOL (or disappears if it nets to ~0).
+// Real flow (realflow.js): every trade is labelled real or bot (round trip, dust, wash,
+// sandwich, bundle). Re-run when trades change; a wallet can turn out to be a wash wallet later.
+function ensureCL() {
+  if (CL && CL.ver === tradesVer) return CL;
+  const { units, stats } = RealFlow.classify(trades, RealFlow.RULES, { botWallets });
+  const reasonById = new Map(); // raw trade id -> bot reason
+  const real = [];
+  const perUser = new Map(); // user -> {bot, total, reasons}
+  for (const u of units) {
+    const carrier = u.legs[u.legs.length - 1];
+    if (u.reason) for (const leg of u.legs) reasonById.set(leg.id, u.reason);
+    else {
+      real.push(u);
+      for (const leg of u.legs) if (leg !== carrier) reasonById.set(leg.id, "roundtrip");
+    }
+    let x = perUser.get(u.user);
+    if (!x) perUser.set(u.user, (x = { bot: 0, total: 0, reasons: {} }));
+    x.total += u.gross;
+    const botSol = u.reason ? u.gross : u.gross - u.sol;
+    x.bot += botSol;
+    const r = u.reason || (u.rt ? "roundtrip" : null);
+    if (r && botSol > 0) x.reasons[r] = (x.reasons[r] || 0) + botSol;
+  }
+  // wallets whose activity here is mostly bot activity (greyed in the wallet map)
+  const botUsers = new Map();
+  for (const [user, x] of perUser) {
+    if (x.total > 0 && x.bot / x.total >= 0.8) botUsers.set(user, Object.entries(x.reasons).sort((a, b) => b[1] - a[1])[0]?.[0] || "bot");
+  }
+  // prefix sums for trailing real-flow % (raw trades and real units are both in time order)
+  const rawT = new Float64Array(trades.length), rawCum = new Float64Array(trades.length + 1);
+  trades.forEach((t, i) => { rawT[i] = t.t; rawCum[i + 1] = rawCum[i] + t.sol; });
+  const realT = new Float64Array(real.length), realCum = new Float64Array(real.length + 1);
+  real.forEach((u, i) => { realT[i] = u.t; realCum[i + 1] = realCum[i] + u.sol; });
+  CL = { ver: tradesVer, units, real, stats, reasonById, botUsers, rawT, rawCum, realT, realCum };
+  return CL;
+}
+
+// Trades that feed the footprint, delta, KPIs and wallet map: real units, or every raw trade.
 function flowTrades() {
-  if (!netRT) return trades;
-  const g = new Map();
-  for (const t of trades) {
-    let x = g.get(t.sig);
-    if (!x) g.set(t.sig, (x = { b: 0, s: 0, net: 0, last: null }));
-    t.buy ? x.b++ : x.s++;
-    x.net += t.buy ? t.sol : -t.sol;
-    x.last = t;
-  }
-  const out = [];
-  for (const t of trades) {
-    const x = g.get(t.sig);
-    if (!(x.b && x.s)) out.push(t);
-    else if (x.last === t && Math.abs(x.net) > 1e-6) out.push({ ...t, buy: x.net > 0, sol: Math.abs(x.net), rt: true });
-  }
-  return out;
+  return realOnly ? ensureCL().real : trades;
+}
+
+// Real-flow % over (from, to]: by SOL and by count.
+function realPct(from, to) {
+  const c = ensureCL();
+  const lb = (arr, v) => { let lo = 0, hi = arr.length; while (lo < hi) { const m = (lo + hi) >> 1; if (arr[m] <= v) lo = m + 1; else hi = m; } return lo; };
+  const r0 = lb(c.rawT, from), r1 = lb(c.rawT, to), u0 = lb(c.realT, from), u1 = lb(c.realT, to);
+  const rawN = r1 - r0, rawSol = c.rawCum[r1] - c.rawCum[r0];
+  if (!rawN) return null;
+  return { sol: rawSol > 0 ? (c.realCum[u1] - c.realCum[u0]) / rawSol : 1, count: (u1 - u0) / rawN, rawN, rawSol };
 }
 
 function derive() {
@@ -211,7 +256,8 @@ function derive() {
   const bucket = (t) => {
     const k = Math.floor(t / res) * res;
     let b = own.get(k);
-    if (!b) own.set(k, (b = { t: k, o: null, h: -Infinity, l: Infinity, c: null, buyVol: 0, sellVol: 0, buys: 0, sells: 0, list: [], src: "own" }));
+    if (!b) own.set(k, (b = { t: k, o: null, h: -Infinity, l: Infinity, c: null, buyVol: 0, sellVol: 0, buys: 0, sells: 0, list: [], src: "own",
+      raw: 0, rawBuyN: 0, rawSellN: 0, rb: 0, rs: 0, rbn: 0, rsn: 0 }));
     return b;
   };
   for (const t of trades) {
@@ -221,6 +267,18 @@ function derive() {
     const b = bucket(t.t), v = fromSol(p);
     if (b.o == null) b.o = v;
     b.c = v; b.h = Math.max(b.h, v); b.l = Math.min(b.l, v);
+  }
+  // real vs bot per block (always shown in the volume and transaction panes)
+  for (const t of trades) {
+    if (t.t < firstOwn) continue;
+    const b = bucket(t.t);
+    b.raw += volOf(t.sol);
+    t.buy ? b.rawBuyN++ : b.rawSellN++;
+  }
+  for (const u of ensureCL().real) {
+    if (u.t < firstOwn) continue;
+    const b = bucket(u.t);
+    if (u.buy) { b.rb += volOf(u.sol); b.rbn++; } else { b.rs += volOf(u.sol); b.rsn++; }
   }
   for (const t of flowTrades()) {
     if (t.t < firstOwn) continue;
@@ -238,7 +296,10 @@ function derive() {
       if (!prev) continue;
       b.o = b.h = b.l = b.c = prev.c;
     }
-    b.vol = b.buyVol + b.sellVol;
+    b.vol = b.raw;
+    b.botVol = Math.max(0, b.raw - b.rb - b.rs);
+    b.bbn = Math.max(0, b.rawBuyN - b.rbn); // bot trades by side (raw legs not carrying a real unit)
+    b.bsn = Math.max(0, b.rawSellN - b.rsn);
     bars.push(b);
   }
   const byT = new Map(bars.map((b) => [b.t, b]));
@@ -246,6 +307,7 @@ function derive() {
   dataDirty = false;
   drawDirty = true;
   renderKpis();
+  retagFeed();
 }
 
 // ---------------------------------------------------------------- layout
@@ -254,6 +316,7 @@ const PANES = [
   { key: "price", h: 360, title: "" },
   { key: "vol", h: 84, title: "Volume" },
   { key: "tx", h: 110, title: "Transactions" },
+  { key: "real", h: 92, title: "Real flow %" },
   { key: "holders", h: 110, title: "Holders" },
 ];
 let L = null;
@@ -470,19 +533,26 @@ function draw() {
     ctx.save(); clip(V);
     for (const b of vis) {
       const x = xOf(b.t) + (bw - body) / 2;
-      if (b.src === "gmgn") { ctx.fillStyle = "rgba(141,147,161,0.45)"; ctx.fillRect(x, vy(b.vol), body, V.bot - vy(b.vol)); continue; }
-      ctx.fillStyle = C.buy; ctx.fillRect(x, vy(b.buyVol), body, V.bot - vy(b.buyVol));
-      ctx.fillStyle = C.sell; ctx.fillRect(x, vy(b.vol), body, vy(b.buyVol) - vy(b.vol));
+      if (b.src === "gmgn") { // GMGN: total volume only, drawn as an outline
+        ctx.strokeStyle = "rgba(141,147,161,0.6)"; ctx.lineWidth = 1;
+        ctx.strokeRect(x + 0.5, vy(b.vol) + 0.5, Math.max(1, body - 1), V.bot - vy(b.vol) - 1);
+        continue;
+      }
+      // stacked from the bottom: real buys, real sells, bot activity (grey)
+      const y1 = vy(b.rb), y2 = vy(b.rb + b.rs), y3 = vy(b.raw);
+      ctx.fillStyle = C.buy; ctx.fillRect(x, y1, body, V.bot - y1);
+      ctx.fillStyle = C.sell; ctx.fillRect(x, y2, body, y1 - y2);
+      ctx.fillStyle = C.bot; ctx.fillRect(x, y3, body, y2 - y3);
     }
     ctx.restore();
     axisLabel(V, fmtCompact(m));
-    paneTitle(V, `Volume${usd() ? " (USD)" : " (SOL)"} · buys / sells`);
+    paneTitle(V, `Volume${usd() ? " (USD)" : " (SOL)"} · real buys / real sells / grey = bots`);
   }
 
   // ---- transactions pane: buys up, sells down
   const T = L.pane.tx;
   const own = vis.filter((b) => b.src === "own");
-  const tm = Math.max(1, ...own.map((b) => Math.max(b.buys, b.sells)));
+  const tm = Math.max(1, ...own.map((b) => Math.max(b.rbn + b.bbn, b.rsn + b.bsn)));
   const tmid = (T.top + T.bot) / 2 + 6;
   const ty = (v) => (v / tm) * (T.h / 2 - 10);
   paneFrame(T, [], null, null);
@@ -490,12 +560,34 @@ function draw() {
   ctx.save(); clip(T);
   for (const b of own) {
     const x = xOf(b.t) + (bw - body) / 2;
-    ctx.fillStyle = C.buy; ctx.fillRect(x, tmid - ty(b.buys), body, ty(b.buys));
-    ctx.fillStyle = C.sell; ctx.fillRect(x, tmid, body, ty(b.sells));
+    ctx.fillStyle = C.buy; ctx.fillRect(x, tmid - ty(b.rbn), body, ty(b.rbn));
+    ctx.fillStyle = C.bot; ctx.fillRect(x, tmid - ty(b.rbn + b.bbn), body, ty(b.bbn));
+    ctx.fillStyle = C.sell; ctx.fillRect(x, tmid, body, ty(b.rsn));
+    ctx.fillStyle = C.bot; ctx.fillRect(x, tmid + ty(b.rsn), body, ty(b.bsn));
   }
   ctx.restore();
   axisLabel(T, `${tm}`);
-  paneTitle(T, `Transactions per block · buys ▲ sells ▼${netRT ? " · bot round trips netted" : ""}`);
+  paneTitle(T, `Transactions per block · real buys ▲ real sells ▼ · grey = bots`);
+
+  // ---- real flow % pane: share of volume (and of trades) that is real, trailing window
+  const R = L.pane.real;
+  const ry = (v) => R.bot - 6 - v * (R.h - 26);
+  paneFrame(R, [0, 0.5, 1], ry, (v) => `${Math.round(v * 100)}%`);
+  ctx.fillStyle = "rgba(246,70,93,0.06)"; // under 30%: mostly bots
+  ctx.fillRect(L.plotL + 1, ry(0.3), L.plotR - L.plotL - 2, ry(0) - ry(0.3));
+  const trail = Math.max(res, 30_000);
+  const pts = own.map((b) => ({ x: xOf(b.t) + bw / 2, r: realPct(b.t + res - trail, b.t + res) })).filter((p) => p.r);
+  ctx.save(); clip(R);
+  for (const [key, col, dash] of [["count", C.muted, [3, 3]], ["sol", C.real, []]]) {
+    ctx.setLineDash(dash); ctx.strokeStyle = col; ctx.lineWidth = key === "sol" ? 1.8 : 1.2;
+    ctx.beginPath();
+    pts.forEach((p, i) => (i ? ctx.lineTo(p.x, ry(p.r[key])) : ctx.moveTo(p.x, ry(p.r[key]))));
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+  ctx.restore();
+  const lastR = pts.at(-1)?.r;
+  paneTitle(R, `Real flow % · trailing ${trail >= 60_000 ? `${trail / 60_000}m` : `${trail / 1000}s`} · ━ by SOL${lastR ? ` ${Math.round(lastR.sol * 100)}%` : ""} ┄ by trades${lastR ? ` ${Math.round(lastR.count * 100)}%` : ""} · red zone = mostly bots`);
 
   // ---- holders pane
   const Hp = L.pane.holders;
@@ -661,9 +753,11 @@ function hoverAt(e) {
       <div class="line"><span class="k">Low</span><span>${fmtVal(b.l)}</span></div>
       <div class="line"><span class="k">Close</span><span style="color:${chg >= 0 ? C.up : C.down}">${fmtVal(b.c)} (${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%)</span></div>`;
     if (b.src === "own") {
-      html += `<div class="line"><span class="k"><i class="sw buy"></i> Buys</span><span>${fmtInt(b.buys)} · ${fmtMoney(b.buyVol)}</span></div>
-        <div class="line"><span class="k"><i class="sw sell"></i> Sells</span><span>${fmtInt(b.sells)} · ${fmtMoney(b.sellVol)}</span></div>
-        <div class="line"><span class="k">Delta</span><span style="color:${b.buyVol >= b.sellVol ? C.buy : C.sell}">${b.buyVol >= b.sellVol ? "+" : "−"}${fmtMoney(Math.abs(b.buyVol - b.sellVol))}</span></div>`;
+      html += `<div class="line"><span class="k"><i class="sw buy"></i> ${realOnly ? "Real buys" : "Buys"}</span><span>${fmtInt(b.buys)} · ${fmtMoney(b.buyVol)}</span></div>
+        <div class="line"><span class="k"><i class="sw sell"></i> ${realOnly ? "Real sells" : "Sells"}</span><span>${fmtInt(b.sells)} · ${fmtMoney(b.sellVol)}</span></div>
+        <div class="line"><span class="k">Delta</span><span style="color:${b.buyVol >= b.sellVol ? C.buy : C.sell}">${b.buyVol >= b.sellVol ? "+" : "−"}${fmtMoney(Math.abs(b.buyVol - b.sellVol))}</span></div>
+        <div class="line"><span class="k">Real volume</span><span>${b.raw ? Math.round(((b.rb + b.rs) / b.raw) * 100) : 0}% · bots ${fmtMoney(b.botVol)}</span></div>
+        <div class="line"><span class="k">Real trades</span><span>${fmtInt(b.rbn + b.rsn)} of ${fmtInt(b.rawBuyN + b.rawSellN)}</span></div>`;
       html += footprintRowTip(t);
     } else html += `<div class="line"><span class="k">Volume</span><span>${fmtMoney(b.vol)}</span></div><div class="k">GMGN candle (before this server's trade history)</div>`;
   } else html += `<div class="k">No trades in this block</div>`;
@@ -720,11 +814,21 @@ function renderKpis() {
   const buys = ft.filter((t) => t.buy), sells = ft.filter((t) => !t.buy);
   const sum = (a) => a.reduce((s, t) => s + t.sol, 0);
   $("kTx").textContent = fmtInt(ft.length);
-  $("kTxSub").textContent = `${fmtInt(buys.length)} buys · ${fmtInt(sells.length)} sells`;
+  $("kTxSub").textContent = `${fmtInt(buys.length)} buys · ${fmtInt(sells.length)} sells${realOnly ? " · real only" : ""}`;
   const net = sum(buys) - sum(sells);
   $("kNet").textContent = `${net >= 0 ? "+" : "−"}${fmtSol(Math.abs(net))} SOL`;
   $("kNet").style.color = net >= 0 ? C.buy : C.sell;
-  $("kNetSub").textContent = `${fmtSol(sum(buys))} in · ${fmtSol(sum(sells))} out`;
+  $("kNetSub").textContent = `${fmtSol(sum(buys))} in · ${fmtSol(sum(sells))} out${realOnly ? " · real flow" : ""}`;
+  const rp = realPct(cut, Date.now() + 1);
+  if (rp) {
+    $("kReal").textContent = `${Math.round(rp.sol * 100)}% of SOL`;
+    $("kReal").style.color = rp.sol >= 0.6 ? C.up : rp.sol >= 0.3 ? "#fbb315" : C.down;
+    // biggest bot type in the window, by raw trades
+    const by = {};
+    for (const t of trades) { if (t.t < cut) continue; const r = CL.reasonById.get(t.id); if (r) by[r] = (by[r] || 0) + 1; }
+    const top = Object.entries(by).sort((a, b) => b[1] - a[1])[0];
+    $("kRealSub").textContent = `${Math.round(rp.count * 100)}% of trades${top ? ` · most bots: ${REASON_SHORT[top[0]]}` : ""}`;
+  } else { $("kReal").textContent = "–"; $("kRealSub").textContent = "no trades in 5m"; }
 
   const g = gm[resKey];
   const covered = Math.round((Date.now() - coverFrom) / 60_000);
@@ -761,16 +865,28 @@ function feedRow(t, isNew) {
   const el = document.createElement("div");
   el.className = `ftr${isNew ? " new" : ""}${t.sol >= 5 ? " big" : ""}`;
   const p = priceSol(t);
-  const sd = sigSides.get(t.sig);
-  const rt = sd && sd.b && sd.s;
+  el.dataset.id = t.id;
   el.innerHTML = `
     <span class="time">${fmtClock(t.t, true)}</span>
     <span class="side ${t.buy ? "buy" : "sell"}">${t.buy ? "Buy" : "Sell"}</span>
-    <span class="fsol">${fmtSol(t.sol)}${rt ? '<span class="rt" title="Same transaction also traded the other way (bot round trip)">RT</span>' : ""}</span>
+    <span class="fsol">${fmtSol(t.sol)}<span class="rt" hidden></span></span>
     <span class="fpx">${p == null ? "–" : fmtVal(fromSol(p))}</span>
     <a class="fwallet" target="_blank" rel="noopener" href="https://gmgn.ai/sol/address/${t.user}">${t.user.slice(0, 4)}…${t.user.slice(-4)}</a>
     <a class="ext" target="_blank" rel="noopener" href="https://solscan.io/tx/${t.sig}" aria-label="View transaction on Solscan">↗</a>`;
+  tagRow(el, t.id);
   return el;
+}
+const REASON_SHORT = { roundtrip: "RT", dust: "dust", wash: "wash", sandwich: "sandw", bundle: "bundle", hfbot: "HF" };
+function tagRow(el, id) {
+  const r = CL?.reasonById.get(id);
+  const tag = el.querySelector(".rt");
+  el.classList.toggle("bot", !!r);
+  tag.hidden = !r;
+  if (r) { tag.textContent = REASON_SHORT[r]; tag.title = RealFlow.REASONS[r]; }
+}
+// labels change as the classifier sees more trades (a wallet can turn out to be a wash wallet)
+function retagFeed() {
+  for (const el of $("flist").children) tagRow(el, Number(el.dataset.id));
 }
 
 // ---------------------------------------------------------------- format

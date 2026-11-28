@@ -4,6 +4,7 @@ const rowsEl = $("rows");
 const tip = $("tip");
 
 let windowSec = 1;
+let rankReal = false; // rank by real transactions (bots removed) instead of all transactions
 let paused = false;
 let last = null;
 const rowEls = new Map(); // mint -> element
@@ -32,6 +33,14 @@ const togglePause = () => {
   if (!paused && last) { render(last); renderFeed(false); }
 };
 $("pause").addEventListener("click", togglePause);
+$("rank").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-v]");
+  if (!b) return;
+  rankReal = b.dataset.v === "real";
+  for (const x of $("rank").children) x.setAttribute("aria-checked", String(x === b));
+  $("thTx").textContent = rankReal ? "Real tx" : "Tx";
+  if (last) render(last);
+});
 document.addEventListener("keydown", (e) => {
   if (e.code === "Space" && e.target === document.body) { e.preventDefault(); togglePause(); }
   if (e.key === "Escape" && filterMint) setFilter(null);
@@ -69,8 +78,9 @@ function renderStatus(s) {
 
 // ---------------------------------------------------------------- render
 function render(snap) {
-  const w = snap.windows[windowSec];
-  if (!w) return;
+  const win = snap.windows[windowSec];
+  if (!win) return;
+  const w = { ...win, rows: rankReal ? win.rowsReal || win.rows : win.rows };
   const label = windowSec === 1 ? "last 1s" : `last ${windowSec}s`;
   $("kTxLabel").textContent = `Transactions · ${label}`;
   $("kTx").textContent = fmtInt(w.tx);
@@ -123,6 +133,12 @@ function render(snap) {
     el.querySelector(".tx").textContent = fmtInt(r.tx);
     el.querySelector(".tr").textContent = fmtInt(r.traders);
     el.querySelector(".sol").textContent = fmtSol(r.sol);
+    if (rankReal) el.querySelector(".tx").textContent = fmtInt(r.realTx);
+    const pill = el.querySelector(".real");
+    const pct = realPctOf(r);
+    pill.textContent = pct === undefined ? "–" : pct == null ? "…" : `${Math.round(pct * 100)}%`;
+    pill.title = pct === undefined ? "No SOL volume (not a SOL pair)" : "Share of this coin's SOL volume that is real demand, not bots";
+    pill.className = `real ${pct == null ? "" : pct >= 0.6 ? "hi" : pct >= 0.3 ? "mid" : "lo"}`;
     drawSpark(el.querySelector(".spark"), snap.spark[r.mint] || []);
   });
 
@@ -147,6 +163,7 @@ function makeRow(mint) {
     <span class="v tx"></span>
     <span class="v tr"></span>
     <span class="v sol"></span>
+    <span class="real" title="Share of this coin's SOL volume that is real demand, not bots (round trips, dust, wash wallets, sandwiches, bundles)"></span>
     <svg class="spark" viewBox="0 0 128 28" preserveAspectRatio="none" aria-hidden="true"><path></path><circle r="2"></circle></svg>
     <button class="tbtn" title="List this coin's transactions">Trades</button>`;
   el.querySelector(".tbtn").onclick = (e) => {
@@ -312,6 +329,7 @@ function showRowTip(e, r) {
     <div class="line"><span class="k"><i class="sw sell"></i> Sells</span><span>${fmtInt(r.sells)}</span></div>
     <div class="line"><span class="k">Unique traders</span><span>${fmtInt(r.traders)}</span></div>
     <div class="line"><span class="k">SOL volume</span><span>${fmtSol(r.sol)}</span></div>
+    <div class="line"><span class="k">Real flow</span><span>${realPctOf(r) === undefined ? "no SOL volume" : realPctOf(r) == null ? "classifying…" : `${Math.round(realPctOf(r) * 100)}% of SOL · ${fmtInt(r.realTx)} real tx`}</span></div>
     <div class="k" style="margin-top:6px">Window: last ${windowSec}s · click for the coin's page · “Trades” lists its transactions</div>`);
 }
 function showTip(e, html) {
@@ -327,6 +345,8 @@ function showTip(e, html) {
 function hideTip() { tip.hidden = true; }
 
 // ---------------------------------------------------------------- format
+// real share of SOL volume, over the trades the server has classified (null: none yet)
+function realPctOf(r) { return r.sol === 0 ? undefined : r.clsSol > 0 ? Math.min(1, r.realSol / r.clsSol) : null; }
 function tokenUrl(mint) { return `/token/${mint}`; }
 function openToken(mint, e) {
   if (e && (e.metaKey || e.ctrlKey || e.button === 1)) window.open(tokenUrl(mint), "_blank");

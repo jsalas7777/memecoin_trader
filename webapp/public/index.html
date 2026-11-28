@@ -24,6 +24,10 @@
         <button role="radio" data-w="30" aria-checked="false">30s</button>
         <button role="radio" data-w="60" aria-checked="false">60s</button>
       </div>
+      <div class="seg" role="radiogroup" aria-label="Rank by" id="rank">
+        <button role="radio" data-v="all" aria-checked="true" title="Rank by all transactions">All tx</button>
+        <button role="radio" data-v="real" aria-checked="false" title="Rank by real transactions: bot round trips, dust, wash wallets, sandwiches and bundles removed">Real tx</button>
+      </div>
       <button class="pause" id="pause" aria-pressed="false" title="Freeze the list (space)">Pause</button>
       <div class="legend" aria-label="Legend">
         <span><i class="sw buy"></i>Buys</span>
@@ -45,7 +49,7 @@
       <section class="board" aria-label="Ranking">
         <div class="thead">
           <span>#</span><span>Coin</span><span>Transactions (buys | sells)</span>
-          <span class="num">Tx</span><span class="num">Traders</span><span class="num">SOL vol</span><span class="spark-h">Tx/s · 30s</span><span></span>
+          <span class="num" id="thTx">Tx</span><span class="num">Traders</span><span class="num">SOL vol</span><span class="num" title="Share of SOL volume that is real, not bots">Real</span><span class="spark-h">Tx/s · 30s</span><span></span>
         </div>
         <div class="rows" id="rows"></div>
         <p class="empty" id="empty" hidden>Waiting for trades…</p>

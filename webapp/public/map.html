@@ -35,6 +35,10 @@
         <button role="radio" data-v="25" aria-checked="true">25</button>
         <button role="radio" data-v="40" aria-checked="false">40</button>
       </div>
+      <div class="seg" role="radiogroup" aria-label="Flow shown" id="real">
+        <button role="radio" data-v="all" aria-checked="true" title="All SOL flow (bot round trips already netted)">All flow</button>
+        <button role="radio" data-v="real" aria-checked="false" title="Only real flow: dust, wash wallets, sandwiches and bundles removed too">Real only</button>
+      </div>
       <div class="seg" role="radiogroup" aria-label="River width scale" id="scale">
         <button role="radio" data-v="linear" aria-checked="true" title="Width proportional to SOL">Linear</button>
         <button role="radio" data-v="sqrt" aria-checked="false" title="Square-root width: small flows stay visible">√</button>
@@ -67,6 +71,7 @@
       Hover a river or a coin for numbers, click it to open the coin's page.</p>
     <div class="tip" id="tip" role="tooltip" hidden></div>
   </main>
+  <script src="/realflow.js"></script>
   <script src="/map.js"></script>
 </body>
 </html>

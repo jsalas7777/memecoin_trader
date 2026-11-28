@@ -20,6 +20,17 @@ let windowKey = "60";
 let sortBy = "gross";
 let topN = 25;
 let scaleMode = "linear";
+let realMode = false; // rivers carry only real flow (server-side real-flow classifier)
+
+// The selected window, with in/out swapped for real in/out when "Real flow only" is on.
+function curWin() {
+  const w = flows?.windows?.[windowKey];
+  if (!w || !realMode) return w;
+  return {
+    ...w, in: w.rin, out: w.rout, coins: w.realCoins,
+    rows: w.rows.map((r) => ({ ...r, in: r.rin, out: r.rout, rawIn: r.in, rawOut: r.out })).filter((r) => r.in + r.out > 1e-6),
+  };
+}
 let paused = false;
 
 let flows = null; // last flow snapshot from the server
@@ -48,6 +59,7 @@ radio("windows", "data-w", (v) => (windowKey = v));
 radio("sort", "data-v", (v) => (sortBy = v));
 radio("topn", "data-v", (v) => (topN = Number(v)));
 radio("scale", "data-v", (v) => (scaleMode = v));
+radio("real", "data-v", (v) => (realMode = v === "real"));
 const togglePause = () => {
   paused = !paused;
   $("pause").setAttribute("aria-pressed", String(paused));
@@ -100,7 +112,7 @@ const sortKey = {
 function relayout() {
   const W = wrap.clientWidth;
   if (!W) return;
-  const w = flows?.windows?.[windowKey];
+  const w = curWin();
   const rows = w ? [...w.rows].sort((a, b) => sortKey[sortBy](b) - sortKey[sortBy](a) || b.in + b.out - (a.in + a.out)).slice(0, topN) : [];
   const N = rows.length;
   const slot = topN <= 15 ? 42 : topN <= 25 ? 34 : 28;
@@ -178,6 +190,7 @@ function resizeCanvas(W, H) {
 function spawnAll(trades) {
   const now = performance.now();
   for (const tr of trades) {
+    if (realMode && tr.sol < RealFlow.RULES.dustSol) continue;
     const s = nodes.get(tr.mint);
     if (!s || s.t.a === 0) continue;
     if ((tr.buy ? s.t.inW : s.t.outW) <= 0) continue;
@@ -456,6 +469,7 @@ function tipHtml(r, part) {
     <div class="line"><span class="k"><i class="sw sell"></i> SOL out</span><span><b>${fmtSol(r.out)}</b> · ${fmtInt(r.sells)} sells</span></div>
     <div class="line"><span class="k">Net flow</span><b style="color:${net >= 0 ? "var(--buy)" : "var(--sell)"}">${net >= 0 ? "+" : "−"}${fmtSol(Math.abs(net))} SOL</b></div>
     <div class="line"><span class="k">Buy share of SOL</span><span>${share}%</span></div>
+    ${r.rawIn != null ? `<div class="line"><span class="k">Real share</span><span>${r.rawIn + r.rawOut > 0 ? Math.round(((r.in + r.out) / (r.rawIn + r.rawOut)) * 100) : 0}% of ${fmtSol(r.rawIn + r.rawOut)} SOL</span></div>` : ""}
     <div class="line"><span class="k">Venue</span><span>${r.venue === "pumpswap" ? "PumpSwap" : "pump.fun"}</span></div>
     <div class="k" style="margin-top:6px">Window: ${winLabel(windowKey)} · click for the coin's page</div>`;
 }
@@ -498,7 +512,7 @@ function renderSide() {
 function fillList(ol, rows, emptyText) {
   if (!rows.length) { ol.innerHTML = `<li class="none">${emptyText}</li>`; return; }
   const seen = {};
-  for (const r of flows.windows[windowKey].rows) seen[name(r.mint)] = (seen[name(r.mint)] || 0) + 1;
+  for (const r of curWin().rows) seen[name(r.mint)] = (seen[name(r.mint)] || 0) + 1;
   ol.innerHTML = rows.map((r) => {
     const m = metaCache[r.mint];
     const label = seen[name(r.mint)] > 1 ? `${name(r.mint)} ·${r.mint.slice(-4)}` : name(r.mint);

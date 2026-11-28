@@ -93,12 +93,11 @@ Click a coin's name anywhere (board ranking, live trades, top coin, flow map) to
   Above it: buyers, sellers, wallets that did both, SOL in / out / net, and the share of buy SOL
   from the top 5 buyers (flagged when ≥ 50%: a few wallets are carrying the buying). Hover a
   wallet for bought / sold / net, average buy MC and when it was active; click to open it on
-  GMGN. Follows the "Net bot round trips" setting.
+  GMGN. Follows the "Real flow only" setting.
 - In live mode, a coin that goes quiet stays on screen: the chart parks on its last block with
   trades and the title says how long ago the last trade was.
-- **Net bot round trips** (on by default): a transaction that buys and sells the coin counts
-  only for its net SOL, in volume, transaction counts, order flow and the KPIs. Price candles
-  always use every trade.
+- **Real flow only** (on by default): bot activity is left out of the order flow, delta,
+  KPIs and wallet map (see "Real flow" below). Price candles always use every trade.
 - **Holders** is GMGN's holder count, sampled every 10s while the page is open (and 10 min
   after). It has no history before that: neither GMGN nor Helius offers holder history, and
   an exact on-chain count needs paginated `getProgramAccountsV2` calls that would use many
@@ -107,6 +106,41 @@ Click a coin's name anywhere (board ranking, live trades, top coin, flow map) to
   the coin's trades as they land (`RT` = bot round trip).
 - Data: `/token-stream?mint=` (SSE), `/api/kline` (GMGN proxy, cached 20s). Set
   `GMGN_API_KEY` for reliable GMGN data. Without it the shared public test key is used.
+
+## Real flow (bots removed)
+
+`public/realflow.js` labels every trade real or bot. The server and the token page use the
+same file. Each transaction is first netted per coin, then a trade counts as bot activity when
+it is one of these:
+
+| type | rule |
+|---|---|
+| round trip | the transaction bought and sold the coin (only its net SOL can be real) |
+| HF bot | the wallet traded 15+ coins or made 60+ trades in the last minute, across all coins (flagged for 10 min). One such wallet made ~10% of all trades. |
+| dust | under 0.002 SOL (bump bots) |
+| wash | the wallet bought and sold the coin at least 2 times each and ended within 15% of flat (≥ 0.2 SOL) |
+| sandwich | the wallet bought and sold the coin in the same block around another wallet's trade |
+| bundle | 4+ fresh wallets bought within 2% of the same size in the same block |
+
+Real-flow % is measured two ways: **by SOL** (is the money real?) and **by trades** (are the
+trades real?). The server re-classifies every coin that traded once a second, so a wallet that
+turns out to be a wash wallet gets its earlier trades re-labelled. Thresholds are in
+`RealFlow.RULES`.
+
+Where it shows:
+- **Token page:** volume and transaction bars split into real buys / real sells / grey bots; a
+  **Real flow %** section (trailing 30s, or one block if longer; solid = by SOL, dashed = by
+  trades; red zone under 30%); a **Real flow · last 5m** card with the most common bot type; bot
+  trades dimmed and tagged in the trade list. **Real flow only** (on by default) leaves bots
+  out of the footprint, delta, KPIs and wallet map. With it off, bot wallets are grey in the
+  wallet map.
+- **Board:** a **Real** column (green ≥ 60%, amber 30–60%, red < 30%, "…" for trades under a
+  second old, "–" for coins with no SOL volume) and **Rank by: All tx / Real tx**.
+- **Flow map:** **All flow / Real only**. Real only redraws every river with real SOL only.
+
+Trade decoding only reads events emitted while pump.fun or PumpSwap itself is running.
+Programs that emit look-alike events in the same transaction (one produced a fake 793,100 SOL
+"trade") are ignored. USDC and USDT are not counted as coins.
 
 ## Config (`.env`)
 
