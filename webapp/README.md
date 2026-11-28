@@ -38,14 +38,66 @@ Helius websocket (logsSubscribe)  ──>  server.js  ──SSE, 4×/s──>  b
 
 - Window toggle: 1s / 5s / 30s / 60s. "Last 1s" is a rolling 1000 ms window, so bars don't
   reset to zero at every second boundary.
-- **Pause** (or press space) freezes the list so you can read it. Click any row to open the coin
-  on GMGN (`gmgn.ai/sol/token/<mint>`), in a new tab. The "Top coin" card links the same way.
+- **Pause** (or press space) freezes the list so you can read it. Click any row to open the coin's
+  token page (cmd/ctrl-click for a new tab). The "Top coin" card links the same way.
 - **Live trades** panel (right): every trade as it lands — time, buy/sell, coin, SOL, wallet.
   Click a trade to open the transaction on Solscan, the wallet to open it on GMGN, or the coin
-  to show only that coin's trades. The **Trades** button on a ranking row does the same; the
+  to open its token page. The **Trades** button on a ranking row does the same; the
   list then also loads that coin's trades from the last 60s and shows buy/sell totals.
   Esc or "All coins ✕" goes back to every coin. Comes from the same stream, so no extra credits.
 - Hover a row, a trade or a timeline bar for details.
+
+## Flow map (`/map`)
+
+A river map of where SOL is going. The left hub is SOL coming **in** to coins (buys) and the
+right hub is SOL going **out** of them (sells). Each coin in the middle gets one river from each
+hub, and a river's width is the SOL moved in the selected window. The rivers glow, and every
+live trade travels its river as a dot sized by its SOL.
+
+- Windows: 10s / 1m / 5m / 15m. The server keeps per-second SOL totals for 15 minutes, so the
+  longer windows fill up after the server has run that long. The page says so until they do.
+- Sort by most flow (in + out), net inflow or net outflow. Show the top 15 / 25 / 40 coins.
+  The √ scale keeps small rivers visible next to a dominant one.
+- Hover a river or coin to highlight it and see SOL in/out, trade counts, net and buy share.
+  Click it to open the coin's token page. Space pauses. Below the map: the 5 biggest net inflows and
+  net outflows.
+- **Netted per transaction.** About 3/4 of raw SOL volume is bots buying and selling the same
+  coin in one transaction (arbitrage). The map nets each transaction per coin, so a round trip
+  only counts for the SOL it actually left in or took out. Its in/out numbers are therefore
+  lower than the board's "SOL vol".
+- Data comes over `/flow-stream` (SSE, 2×/s), from the same upstream websocket. No extra credits.
+
+## Token page (`/token/<mint>`)
+
+Click a coin's name anywhere (board ranking, live trades, top coin, flow map) to open its page.
+
+- **Kline** with 1s / 30s / 60s / 6m blocks, as market cap or price, in USD.
+  Candles come from this server's own trades of the coin, kept for `HISTORY_MIN` minutes
+  (default 30), so 1s candles cover that window. Older candles come from GMGN (30s and 1m;
+  6m is built from GMGN's 1m). A dashed line marks where GMGN candles end and live trades begin.
+- **Volume** (buys / sells), **transactions per block** (buys up, sells down) and **holders**
+  share the same time axis. Hover any block for its numbers.
+- **Order flow** button (or `O`) switches the price chart to a **footprint**. Each time block is
+  cut into price rows (the same rows across blocks). In each row, sell volume grows left from
+  the block's centre line and buy volume grows right, with numbers once blocks are wide enough.
+  A bright row means one side traded 3x the other there (imbalance). The yellow box is the row
+  where the most volume traded (point of control). Above each block: sells · buys count; below:
+  Δ = buy − sell volume. The block outline is green or red like a candle. Blocks widen
+  automatically (zoom with the wheel), and hovering a row shows its buys and sells. The volume
+  pane switches to delta per block plus a cumulative delta line.
+- In live mode, a coin that goes quiet stays on screen: the chart parks on its last block with
+  trades and the title says how long ago the last trade was.
+- **Net bot round trips** (on by default): a transaction that buys and sells the coin counts
+  only for its net SOL, in volume, transaction counts, order flow and the KPIs. Price candles
+  always use every trade.
+- **Holders** is GMGN's holder count, sampled every 10s while the page is open (and 10 min
+  after). It has no history before that: neither GMGN nor Helius offers holder history, and
+  an exact on-chain count needs paginated `getProgramAccountsV2` calls that would use many
+  Helius credits every 10s.
+- Drag to pan, scroll to zoom, double-click or `L` to go back to live. The right panel lists
+  the coin's trades as they land (`RT` = bot round trip).
+- Data: `/token-stream?mint=` (SSE), `/api/kline` (GMGN proxy, cached 20s). Set
+  `GMGN_API_KEY` for reliable GMGN data. Without it the shared public test key is used.
 
 ## Config (`.env`)
 
@@ -55,6 +107,8 @@ Helius websocket (logsSubscribe)  ──>  server.js  ──SSE, 4×/s──>  b
 | `PORT` | 3000 | |
 | `COMMITMENT` | processed | `processed` is fastest. `confirmed` drops the rare forked tx and adds ~0.5–1s. |
 | `RPC_WS_URL` / `RPC_HTTP_URL` | Helius URLs | override to use any other Solana RPC |
+| `GMGN_API_KEY` | GMGN public test key | token page: older candles, holder counts, SOL/USD |
+| `HISTORY_MIN` | 30 | minutes of per-coin trade history for token pages |
 
 ## Limits
 

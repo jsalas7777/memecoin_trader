@@ -78,7 +78,7 @@ function render(snap) {
   const top = w.rows[0];
   const kTop = $("kTop");
   kTop.textContent = top ? `${name(top.mint)} · ${top.tx} tx` : "–";
-  if (top) kTop.href = gmgnUrl(top.mint); else kTop.removeAttribute("href");
+  if (top) kTop.href = tokenUrl(top.mint); else kTop.removeAttribute("href");
 
   renderTimeline(snap.totals);
 
@@ -139,7 +139,7 @@ function makeRow(mint) {
     <span class="coin">
       <img alt="" hidden referrerpolicy="no-referrer"><span class="ph"></span>
       <span class="txt">
-        <a class="sym" target="_blank" rel="noopener" href="${gmgnUrl(mint)}"><span></span></a>
+        <a class="sym" href="${tokenUrl(mint)}"><span></span></a>
         <span class="mint">${mint.slice(0, 4)}…${mint.slice(-5)}<span class="venue"></span></span>
       </span>
     </span>
@@ -154,11 +154,11 @@ function makeRow(mint) {
     setFilter(filterMint === mint ? null : mint);
   };
   el.querySelector("img").onerror = function () { this.hidden = true; el.querySelector(".ph").hidden = false; };
-  // Clicking anywhere on the row opens the coin on GMGN (the name link handles its own clicks,
+  // Clicking anywhere on the row opens the coin's page (the name link handles its own clicks,
   // so cmd/ctrl/middle-click on it still work as a normal link).
   el.addEventListener("click", (e) => {
     if (e.target.closest("a, button")) return;
-    window.open(gmgnUrl(mint), "_blank", "noopener");
+    openToken(mint, e);
   });
   el.addEventListener("mousemove", (e) => showRowTip(e, el._data));
   el.addEventListener("mouseleave", hideTip);
@@ -276,11 +276,10 @@ function feedRow(t, isNew) {
   el.innerHTML = `
     <span class="time">${fmtTime(t.t)}</span>
     <span class="side ${t.buy ? "buy" : "sell"}">${t.buy ? "Buy" : "Sell"}</span>
-    <button class="fcoin" title="Show only this coin's trades">${esc(name(t.mint))}</button>
+    <a class="fcoin" href="${tokenUrl(t.mint)}" title="Open this coin's page">${esc(name(t.mint))}</a>
     <span class="fsol">${fmtSol(t.sol)}</span>
     <a class="fwallet" target="_blank" rel="noopener" href="https://gmgn.ai/sol/address/${t.user}">${t.user.slice(0, 4)}…${t.user.slice(-4)}</a>
     <a class="ext" target="_blank" rel="noopener" href="${txUrl}" aria-label="View transaction on Solscan">↗</a>`;
-  el.querySelector(".fcoin").onclick = (e) => { e.stopPropagation(); setFilter(t.mint); };
   el.addEventListener("click", (e) => {
     if (e.target.closest("a, button")) return;
     window.open(txUrl, "_blank", "noopener");
@@ -294,7 +293,7 @@ function feedRow(t, isNew) {
       <div class="k" style="margin-top:6px">Coin</div><div class="mono">${t.mint}</div>
       <div class="k">Wallet</div><div class="mono">${t.user}</div>
       <div class="k">Transaction</div><div class="mono">${t.sig}</div>
-      <div class="k" style="margin-top:6px">Click: Solscan · wallet: GMGN · coin: filter</div>`);
+      <div class="k" style="margin-top:6px">Click: Solscan · wallet: GMGN · coin: its page</div>`);
   });
   el.addEventListener("mouseleave", hideTip);
   return el;
@@ -313,7 +312,7 @@ function showRowTip(e, r) {
     <div class="line"><span class="k"><i class="sw sell"></i> Sells</span><span>${fmtInt(r.sells)}</span></div>
     <div class="line"><span class="k">Unique traders</span><span>${fmtInt(r.traders)}</span></div>
     <div class="line"><span class="k">SOL volume</span><span>${fmtSol(r.sol)}</span></div>
-    <div class="k" style="margin-top:6px">Window: last ${windowSec}s · click to open on GMGN · “Trades” lists its transactions</div>`);
+    <div class="k" style="margin-top:6px">Window: last ${windowSec}s · click for the coin's page · “Trades” lists its transactions</div>`);
 }
 function showTip(e, html) {
   tip.innerHTML = html;
@@ -328,7 +327,11 @@ function showTip(e, html) {
 function hideTip() { tip.hidden = true; }
 
 // ---------------------------------------------------------------- format
-function gmgnUrl(mint) { return `https://gmgn.ai/sol/token/${mint}`; }
+function tokenUrl(mint) { return `/token/${mint}`; }
+function openToken(mint, e) {
+  if (e && (e.metaKey || e.ctrlKey || e.button === 1)) window.open(tokenUrl(mint), "_blank");
+  else location.href = tokenUrl(mint);
+}
 function name(mint) {
   const m = metaCache[mint];
   return m?.symbol ? m.symbol : `${mint.slice(0, 4)}…${mint.slice(-4)}`;

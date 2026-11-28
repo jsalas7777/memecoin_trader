@@ -1,0 +1,35 @@
+.viz-root.night { --up: #2ebd85; --down: #f6465d; }
+
+.tok-head { display: flex; align-items: center; gap: 12px; }
+.tok-head img, .tok-ph { width: 44px; height: 44px; border-radius: 50%; object-fit: cover; flex: none; background: var(--grid); }
+.tok-txt h1 { margin: 0; }
+.tok-mint { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
+.tok-mint code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text-secondary); }
+.mini { font: inherit; font-size: 12px; color: var(--text-primary); background: var(--surface-1); border: 1px solid var(--border); border-radius: 6px; padding: 2px 8px; cursor: pointer; text-decoration: none; }
+.mini:hover { border-color: var(--text-secondary); }
+
+.tok-kpis { grid-template-columns: repeat(5, minmax(120px, 1fr)); margin-top: 18px; }
+@media (max-width: 960px) { .tok-kpis { grid-template-columns: repeat(2, 1fr); } }
+.kpi-sub { color: var(--text-secondary); font-size: 12px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.of-btn[aria-pressed="true"] { background: var(--buy); border-color: var(--buy); color: #fff; }
+.chk { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-secondary); cursor: pointer; }
+.chk input { accent-color: var(--buy); }
+.sw.up { background: var(--up); }
+.sw.down { background: var(--down); }
+
+.tok-main { display: grid; grid-template-columns: minmax(0, 1fr) 400px; gap: 12px; align-items: start; }
+@media (max-width: 1240px) { .tok-main { grid-template-columns: 1fr; } }
+.chart-wrap { position: relative; background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+#chart { display: block; width: 100%; cursor: crosshair; touch-action: none; }
+#chart.grab { cursor: grabbing; }
+#chart.hot { cursor: pointer; }
+.chart-note { margin: 0; padding: 8px 14px 10px; color: var(--text-secondary); font-size: 12px; border-top: 1px solid var(--grid); }
+
+.tok-feed { max-height: 840px; }
+.tthead, .tok-feed .ftr { grid-template-columns: 78px 40px 58px minmax(56px, 1fr) 80px 16px; }
+.tok-feed .ftr .fpx { text-align: right; color: var(--text-secondary); font-size: 12px; white-space: nowrap; }
+.rt { font-size: 9.5px; color: var(--text-secondary); border: 1px solid var(--border); border-radius: 3px; padding: 0 3px; margin-left: 3px; font-weight: 400; }
+.tok-txt h1 { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.gmgn-btn { font-size: 13px; font-weight: 600; letter-spacing: 0; color: #0b0d12; background: #8ff0a4; border-radius: 8px; padding: 5px 12px; text-decoration: none; margin-left: 6px; }
+.gmgn-btn:hover { background: #b6f7c3; }

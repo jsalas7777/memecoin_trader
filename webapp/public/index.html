@@ -10,6 +10,7 @@
   <main class="viz-root">
     <header class="top">
       <div>
+        <nav class="nav" aria-label="Pages"><a href="/" aria-current="page">Board</a><a href="/map">Flow map</a></nav>
         <h1>Most-traded coins <span class="muted">right now</span></h1>
         <p class="sub">pump.fun + PumpSwap transactions, ranked by how many transactions touched each coin.</p>
       </div>
@@ -33,7 +34,7 @@
     <section class="kpis">
       <div class="kpi"><div class="label" id="kTxLabel">Transactions · last 1s</div><div class="value" id="kTx">–</div></div>
       <div class="kpi"><div class="label">Coins traded</div><div class="value" id="kCoins">–</div></div>
-      <div class="kpi"><div class="label">Top coin</div><a class="value small" id="kTop" target="_blank" rel="noopener" title="Open on GMGN">–</a></div>
+      <div class="kpi"><div class="label">Top coin</div><a class="value small" id="kTop" title="Open the coin's page">–</a></div>
       <div class="kpi wide">
         <div class="label">Transactions per second · last 60s</div>
         <div class="timeline" id="timeline"></div>

@@ -1,0 +1,50 @@
+/* Flow map: always dark so the rivers glow. */
+body.night-body { background: #0b0d12; }
+.viz-root.night {
+  color-scheme: dark;
+  --page: #0b0d12;
+  --surface-1: #12151c;
+  --border: #232733;
+  --grid: #1b1f29;
+  --text-primary: #eef0f4;
+  --text-secondary: #8d93a1;
+  --buy: #3d9bff;
+  --sell: #ff5a5f;
+  --bar-neutral: #4a4f5c;
+}
+
+.map-kpis { grid-template-columns: repeat(4, minmax(120px, 1fr)); }
+@media (max-width: 860px) { .map-kpis { grid-template-columns: repeat(2, 1fr); } }
+.kpi .value.in { color: var(--buy); }
+.kpi .value.out { color: var(--sell); }
+
+.note { margin: 0 0 12px; color: var(--warning); font-size: 13px; }
+
+.map-wrap {
+  position: relative;
+  background: radial-gradient(ellipse at 50% 40%, #121826 0%, #0b0d12 70%);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+#map { display: block; width: 100%; cursor: default; }
+#map.hot { cursor: pointer; }
+
+.movers { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px; }
+@media (max-width: 760px) { .movers { grid-template-columns: 1fr; } }
+.mlist { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; padding: 10px 14px; }
+.mlist h2 { font-size: 13px; font-weight: 600; margin: 0 0 6px; display: flex; align-items: center; gap: 8px; color: var(--text-secondary); }
+.mlist ol { margin: 0; padding: 0; list-style: none; counter-reset: m; }
+.mlist li { counter-increment: m; display: grid; grid-template-columns: 20px minmax(0, 1fr) auto auto; gap: 10px; align-items: center; height: 28px; border-top: 1px solid var(--grid); font-size: 13px; }
+.mlist li:first-child { border-top: 0; }
+.mlist li::before { content: counter(m); color: var(--text-secondary); font-size: 12px; }
+.mlist a { color: var(--text-primary); text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mlist a:hover { text-decoration: underline; }
+.mlist .io { color: var(--text-secondary); font-size: 12px; white-space: nowrap; }
+.mlist .net { font-weight: 600; text-align: right; min-width: 72px; }
+.mlist .net.pos { color: var(--buy); }
+.mlist .net.neg { color: var(--sell); }
+.mlist .none { color: var(--text-secondary); font-size: 13px; height: 28px; display: flex; align-items: center; }
+.mlist .none::before { content: none; }
+
+.foot { color: var(--text-secondary); font-size: 12px; margin: 12px 2px 0; }

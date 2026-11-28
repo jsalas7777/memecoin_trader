@@ -21,6 +21,10 @@ const KEY = process.env.HELIUS_API_KEY || "";
 const WS_URL = process.env.RPC_WS_URL || (KEY && `wss://mainnet.helius-rpc.com/?api-key=${KEY}`);
 const HTTP_URL = process.env.RPC_HTTP_URL || (KEY && `https://mainnet.helius-rpc.com/?api-key=${KEY}`);
 const COMMITMENT = process.env.COMMITMENT || "processed"; // processed = fastest
+// GMGN OpenAPI (read-only): older candles, holder counts, SOL/USD. Falls back to GMGN's
+// public test key, which is shared by everyone and rate limited.
+const GMGN_KEY = process.env.GMGN_API_KEY || "gmgn_solbscbaseethmonadtron";
+const HISTORY_MIN = Number(process.env.HISTORY_MIN || 30); // per-coin trade history kept for token pages
 if (!WS_URL || !HTTP_URL) {
   console.error("Missing HELIUS_API_KEY. Copy .env.example to .env and paste your free key from https://dashboard.helius.dev");
   process.exit(1);
@@ -40,6 +44,13 @@ const KEEP_MS = 60_000;
 const TOP_N = 25;
 const SPARK_SECONDS = 30;
 const TICK_MS = 250;
+// Flow map: SOL in (buys) / SOL out (sells) per coin, kept in 1-second buckets.
+const FLOW_WINDOWS = [10, 60, 300, 900]; // seconds
+const FLOW_KEEP_S = 900;
+const FLOW_TICK_MS = 500;
+const HIST_MS = HISTORY_MIN * 60_000;
+const HOLDER_EVERY_MS = 10_000; // holder count sample interval while a token page is open
+const HOLDER_GRACE_MS = 10 * 60_000; // keep sampling this long after the last viewer leaves
 
 // ---------------------------------------------------------------- state
 
@@ -50,6 +61,10 @@ const poolMint = new Map(); // PumpSwap pool -> {mint, solIsBase, solIsQuote}
 const pendingPools = new Map(); // pool -> [events waiting for the pool's mint]
 const meta = new Map(); // mint -> {symbol, name, image} | null (lookup failed)
 const metaQueue = new Set();
+const flowBuckets = new Map(); // epoch second -> Map(mint -> {b, s, nb, ns, amm})
+const hist = new Map(); // mint -> every trade of the last HISTORY_MIN minutes (for token pages)
+const tokenWatch = new Map(); // mint -> {clients:Set, outbox:[], holders:[{t,n}], lastViewer, nextHolderAt, busy}
+const flowTx = new Map(); // signature+mint -> {sec, net, t}: net SOL of that tx for that coin
 const stats = { connected: false, msgs: 0, msgRate: 0, lastMsgAt: 0, error: "", since: Date.now() };
 
 // ---------------------------------------------------------------- upstream websocket
@@ -107,7 +122,7 @@ function onLogs(v) {
     const disc = b.toString("hex", 0, 8);
     if (disc === D_PUMP_TRADE && b.length >= 97) {
       // mint[8..40] sol_amount u64[40] token_amount u64[48] is_buy u8[56] user[57..89]
-      record({ t: now, sig: v.signature, mint: b58(b.subarray(8, 40)), buy: b[56] === 1, sol: Number(b.readBigUInt64LE(40)) / 1e9, user: b58(b.subarray(57, 89)), venue: "pump" });
+      record({ t: now, sig: v.signature, mint: b58(b.subarray(8, 40)), buy: b[56] === 1, sol: Number(b.readBigUInt64LE(40)) / 1e9, tok: Number(b.readBigUInt64LE(48)), user: b58(b.subarray(57, 89)), venue: "pump" });
     } else if ((disc === D_AMM_BUY || disc === D_AMM_SELL) && b.length >= 184) {
       // timestamp[8] base_amount[16] ... quote_amount[64] ... pool[120..152] user[152..184]
       const ev = { t: now, sig: v.signature, poolBuy: disc === D_AMM_BUY, base: Number(b.readBigUInt64LE(16)), quote: Number(b.readBigUInt64LE(64)), user: b58(b.subarray(152, 184)) };
@@ -127,7 +142,8 @@ function recordAmm(ev, info) {
   // A pool "buy" buys the base token. When SOL is the base, that is a sell of the memecoin.
   const buy = info.solIsBase ? !ev.poolBuy : ev.poolBuy;
   const sol = info.solIsBase ? ev.base / 1e9 : info.solIsQuote ? ev.quote / 1e9 : 0;
-  record({ t: ev.t, sig: ev.sig, mint: info.mint, buy, sol, user: ev.user, venue: "pumpswap" });
+  const tok = info.solIsBase ? ev.quote : ev.base; // raw token units (divide by 10^decimals)
+  record({ t: ev.t, sig: ev.sig, mint: info.mint, buy, sol, tok, user: ev.user, venue: "pumpswap" });
 }
 
 const outbox = []; // trades not yet sent to browsers (the live trade list)
@@ -138,6 +154,92 @@ function record(tr) {
   tr.sol = +tr.sol.toFixed(6);
   trades.push(tr);
   if (outbox.length < 5000) outbox.push(tr);
+  addFlow(tr);
+  let h = hist.get(tr.mint);
+  if (!h) hist.set(tr.mint, (h = []));
+  h.push(tr);
+  const watch = tokenWatch.get(tr.mint);
+  if (watch && watch.clients.size && watch.outbox.length < 5000) watch.outbox.push(tr);
+}
+
+// Flow is netted per transaction and coin: a bot that buys and sells the same coin in one
+// transaction (arbitrage, ~3/4 of raw SOL volume) only counts for the SOL it actually left in
+// or took out, so round trips don't look like huge rivers.
+function addFlow(tr) {
+  if (!(tr.sol > 0)) return; // non-SOL pairs move no SOL
+  const key = tr.sig + tr.mint;
+  const prev = flowTx.get(key);
+  if (prev) applyFlow(prev.sec, tr.mint, prev.net, -1, false);
+  const sec = prev ? prev.sec : Math.floor(tr.t / 1000);
+  const net = (prev ? prev.net : 0) + (tr.buy ? tr.sol : -tr.sol);
+  flowTx.set(key, { sec, net, t: tr.t });
+  applyFlow(sec, tr.mint, net, 1, tr.venue === "pumpswap");
+  if (flowClients.size && flowOutbox.length < 5000) flowOutbox.push(tr);
+}
+
+function applyFlow(sec, mint, net, sign, amm) {
+  let bk = flowBuckets.get(sec);
+  if (!bk) flowBuckets.set(sec, (bk = new Map()));
+  let e = bk.get(mint);
+  if (!e) bk.set(mint, (e = { b: 0, s: 0, nb: 0, ns: 0, amm: false }));
+  if (net > 1e-9) { e.b += sign * net; e.nb += sign; }
+  else if (net < -1e-9) { e.s -= sign * net; e.ns += sign; }
+  if (amm) e.amm = true;
+}
+
+function pruneFlow(nowSec) {
+  for (const sec of flowBuckets.keys()) if (sec <= nowSec - FLOW_KEEP_S) flowBuckets.delete(sec);
+  for (const [key, v] of flowTx) { if (nowSec * 1000 - v.t > KEEP_MS) flowTx.delete(key); else break; }
+}
+
+// Per window: SOL that flowed into each coin (buys) and out of it (sells).
+// Sends the coins with the most total flow plus the biggest net inflows and net outflows.
+function flowSnapshot() {
+  const now = Date.now();
+  const nowSec = Math.floor(now / 1000);
+  pruneFlow(nowSec);
+  const secs = [...flowBuckets.keys()].sort((a, b) => b - a); // newest first
+  const acc = new Map();
+  const tot = { in: 0, out: 0, trades: 0 };
+  const windows = {};
+  const shown = new Set();
+  let si = 0;
+  for (const w of FLOW_WINDOWS) {
+    // window w covers the current (partial) second and the w-1 seconds before it
+    while (si < secs.length && secs[si] > nowSec - w) {
+      for (const [mint, e] of flowBuckets.get(secs[si])) {
+        let a = acc.get(mint);
+        if (!a) acc.set(mint, (a = { mint, in: 0, out: 0, buys: 0, sells: 0, amm: false }));
+        a.in += e.b; a.out += e.s; a.buys += e.nb; a.sells += e.ns; a.amm ||= e.amm;
+        tot.in += e.b; tot.out += e.s; tot.trades += e.nb + e.ns;
+      }
+      si++;
+    }
+    const all = [...acc.values()].filter((r) => r.in + r.out > 1e-6);
+    const pick = new Map();
+    const take = (arr, n) => arr.slice(0, n).forEach((r) => pick.set(r.mint, r));
+    take([...all].sort((a, b) => b.in + b.out - (a.in + a.out)), 40);
+    take([...all].sort((a, b) => b.in - b.out - (a.in - a.out)), 25);
+    take([...all].sort((a, b) => a.in - a.out - (b.in - b.out)), 25);
+    const rows = [...pick.values()].map((r) => ({ mint: r.mint, in: +Math.max(0, r.in).toFixed(4), out: +Math.max(0, r.out).toFixed(4), buys: r.buys, sells: r.sells, venue: r.amm ? "pumpswap" : "pump" }));
+    rows.forEach((r) => shown.add(r.mint));
+    windows[w] = { coins: all.length, in: +tot.in.toFixed(4), out: +tot.out.toFixed(4), trades: tot.trades, covered: Math.min(w, Math.floor((now - stats.since) / 1000)), rows };
+  }
+  return { now, status: statusInfo(), windows, meta: metaForTop(shown) };
+}
+
+function statusInfo() {
+  return { connected: stats.connected, error: stats.error, msgRate: stats.msgRate, pendingPools: pendingPools.size, upstream: mask(WS_URL), commitment: COMMITMENT };
+}
+
+// Metadata for coins on a top list; unknown ones are queued for lookup.
+function metaForTop(mints) {
+  const out = {};
+  for (const mint of mints) {
+    if (meta.has(mint)) { if (meta.get(mint)) out[mint] = meta.get(mint); }
+    else metaQueue.add(mint);
+  }
+  return out;
 }
 
 function metaFor(mints) {
@@ -195,10 +297,13 @@ setInterval(async () => {
     ids.forEach((id, i) => {
       const a = assets?.[i];
       const md = a?.content?.metadata || {};
+      const ti = a?.token_info || {};
       meta.set(id, {
-        symbol: md.symbol || a?.token_info?.symbol || "",
+        symbol: md.symbol || ti.symbol || "",
         name: md.name || "",
         image: a?.content?.files?.[0]?.cdn_uri || a?.content?.links?.image || "",
+        decimals: ti.decimals ?? null,
+        supply: ti.supply != null && ti.decimals != null ? ti.supply / 10 ** ti.decimals : null,
       });
     });
   } catch (e) {
@@ -258,17 +363,15 @@ function snapshot() {
     windows[w] = { coins: perWindow[wi].size, tx: new Set(trades.filter((t) => now - t.t < w * 1000).map((t) => t.sig)).size, rows };
   });
 
-  const metaOut = {};
+  const metaOut = metaForTop(shown);
   for (const mint of shown) {
-    if (meta.has(mint)) { if (meta.get(mint)) metaOut[mint] = meta.get(mint); }
-    else metaQueue.add(mint);
     const s = sparkSigs.get(mint);
     if (s) spark.set(mint, s.map((x) => x.size));
   }
 
   return {
     now,
-    status: { connected: stats.connected, error: stats.error, msgRate: stats.msgRate, pendingPools: pendingPools.size, upstream: mask(WS_URL), commitment: COMMITMENT },
+    status: statusInfo(),
     totals: totalSigs.map((s) => s.size),
     windows,
     spark: Object.fromEntries(spark),
@@ -292,7 +395,129 @@ setInterval(() => {
   for (const res of clients) res.write(payload);
 }, TICK_MS);
 // keep pruning even with no browser open
-setInterval(() => { if (clients.size === 0) snapshot(); }, 5000);
+setInterval(() => { if (clients.size === 0) snapshot(); pruneFlow(Math.floor(Date.now() / 1000)); }, 5000);
+
+// Flow map stream: new trades every tick (the map animates them), flow totals every second.
+const flowClients = new Set();
+const flowOutbox = [];
+let flowTick = 0;
+setInterval(() => {
+  const batch = flowOutbox.splice(0);
+  if (flowClients.size === 0) return;
+  // one dot per transaction and coin, sized by its net SOL (round trips mostly vanish)
+  const perTx = new Map();
+  for (const tr of batch) {
+    const k = tr.sig + tr.mint;
+    const x = perTx.get(k) || perTx.set(k, { t: tr.t, mint: tr.mint, net: 0 }).get(k);
+    x.net += tr.buy ? tr.sol : -tr.sol;
+  }
+  const fresh = [...perTx.values()].filter((x) => Math.abs(x.net) > 1e-6).map((x) => ({ t: x.t, mint: x.mint, buy: x.net > 0, sol: +Math.abs(x.net).toFixed(6) }));
+  const msg = flowTick++ % 2 === 0 ? flowSnapshot() : { now: Date.now(), status: statusInfo(), meta: {} };
+  msg.trades = fresh;
+  const payload = `data: ${JSON.stringify(msg)}\n\n`;
+  for (const res of flowClients) res.write(payload);
+}, FLOW_TICK_MS);
+
+// ---------------------------------------------------------------- token pages
+
+// Per-coin trade history: drop trades older than HISTORY_MIN.
+setInterval(() => {
+  const cut = Date.now() - HIST_MS;
+  for (const [mint, h] of hist) {
+    let i = 0;
+    while (i < h.length && h[i].t < cut) i++;
+    if (i === h.length) hist.delete(mint);
+    else if (i) h.splice(0, i);
+  }
+}, 10_000);
+
+const compact = (tr) => ({ id: tr.id, t: tr.t, sig: tr.sig, buy: tr.buy, sol: tr.sol, tok: tr.tok, user: tr.user, venue: tr.venue });
+
+function watchOf(mint) {
+  let w = tokenWatch.get(mint);
+  if (!w) tokenWatch.set(mint, (w = { clients: new Set(), outbox: [], holders: [], lastViewer: Date.now(), nextHolderAt: 0, busy: false }));
+  return w;
+}
+
+// New trades of each open token page, 4x per second; holders and meta ride along.
+setInterval(() => {
+  for (const [mint, w] of tokenWatch) {
+    if (!w.clients.size) { w.outbox.length = 0; continue; }
+    const fresh = w.outbox.splice(0);
+    const msg = { now: Date.now(), trades: fresh.map(compact), solUsd: gmgnState.solUsd };
+    if (w.newHolders?.length) { msg.holders = w.newHolders; w.newHolders = []; }
+    if (meta.get(mint) && !w.metaSent) { msg.meta = meta.get(mint); w.metaSent = true; }
+    const payload = `data: ${JSON.stringify(msg)}\n\n`;
+    for (const res of w.clients) res.write(payload);
+  }
+}, TICK_MS);
+
+// GMGN: request pacing, SOL/USD and holder counts.
+const gmgnState = { solUsd: null, next: 0, error: "" };
+async function gmgn(pathname, params) {
+  const wait = gmgnState.next - Date.now();
+  gmgnState.next = Math.max(Date.now(), gmgnState.next) + 450; // stay well under the free 5 points/s
+  if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+  const q = new URLSearchParams({ ...params, timestamp: String(Math.floor(Date.now() / 1000)), client_id: crypto.randomUUID() });
+  const r = await fetch(`https://openapi.gmgn.ai${pathname}?${q}`, { headers: { "X-APIKEY": GMGN_KEY } });
+  const j = await r.json().catch(() => ({ error: `HTTP ${r.status}` }));
+  if (j.code !== 0) throw new Error(`GMGN ${pathname}: ${j.error || j.message || r.status}`);
+  return j.data;
+}
+
+async function refreshSolUsd() {
+  try {
+    const d = await gmgn("/v1/token/info", { chain: "sol", address: WSOL });
+    const p = Number(d?.price?.price);
+    if (p > 0) gmgnState.solUsd = p;
+  } catch (e) { console.error("[gmgn] SOL price:", e.message); }
+}
+refreshSolUsd();
+setInterval(() => { if ([...tokenWatch.values()].some((w) => w.clients.size)) refreshSolUsd(); }, 60_000);
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [mint, w] of tokenWatch) {
+    if (w.clients.size) w.lastViewer = now;
+    else if (now - w.lastViewer > HOLDER_GRACE_MS) { if (!w.holders.length || now - w.lastViewer > 60 * 60_000) tokenWatch.delete(mint); continue; }
+    if (w.busy || now < w.nextHolderAt) continue;
+    w.busy = true;
+    w.nextHolderAt = now + HOLDER_EVERY_MS;
+    gmgn("/v1/token/info", { chain: "sol", address: mint })
+      .then((d) => {
+        const n = Number(d?.holder_count);
+        if (!(n >= 0)) return;
+        const pt = { t: Date.now(), n };
+        w.holders.push(pt);
+        if (w.holders.length > 20_000) w.holders.splice(0, w.holders.length - 20_000);
+        (w.newHolders ||= []).push(pt);
+      })
+      .catch((e) => { console.error("[gmgn] holders:", e.message); w.nextHolderAt = Date.now() + 30_000; })
+      .finally(() => { w.busy = false; });
+  }
+}, 1000);
+
+// Older candles from GMGN (USD), for the part of the chart before our own trade history.
+const klineCache = new Map(); // key -> {at, list}
+async function gmgnKline(mint, resolution, pages) {
+  const key = `${mint}:${resolution}:${pages}`;
+  const hit = klineCache.get(key);
+  if (hit && Date.now() - hit.at < 20_000) return hit.list;
+  const out = new Map();
+  let to = Date.now();
+  for (let p = 0; p < pages; p++) {
+    const span = { "1s": 1000, "30s": 30_000, "1m": 60_000, "5m": 300_000 }[resolution] * 100;
+    const d = await gmgn("/v1/market/token_kline", { chain: "sol", address: mint, resolution, from: String(to - span), to: String(to) });
+    const list = d?.list || [];
+    for (const c of list) out.set(Number(c.time), { t: Number(c.time), o: +c.open, h: +c.high, l: +c.low, c: +c.close, v: +c.volume });
+    if (!list.length && p > 0) break;
+    to -= span;
+  }
+  const res = [...out.values()].sort((a, b) => a.t - b.t);
+  klineCache.set(key, { at: Date.now(), list: res });
+  if (klineCache.size > 200) klineCache.delete(klineCache.keys().next().value);
+  return res;
+}
 
 const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml" };
 http
@@ -308,6 +533,48 @@ http
       req.on("close", () => clients.delete(res));
       return;
     }
+    if (url.pathname === "/flow-stream") {
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+      res.write("retry: 2000\n\n");
+      res.write(`data: ${JSON.stringify({ ...flowSnapshot(), trades: [] })}\n\n`);
+      flowClients.add(res);
+      req.on("close", () => flowClients.delete(res));
+      return;
+    }
+    if (url.pathname === "/token-stream") {
+      const mint = url.searchParams.get("mint") || "";
+      if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint)) { res.writeHead(400).end("bad mint"); return; }
+      if (!meta.has(mint)) metaQueue.add(mint);
+      const w = watchOf(mint);
+      w.metaSent = false;
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+      res.write("retry: 2000\n\n");
+      const init = {
+        mint,
+        now: Date.now(),
+        coverFrom: Math.max(stats.since, Date.now() - HIST_MS), // every trade of this coin since then is in `trades`
+        historyMin: HISTORY_MIN,
+        trades: (hist.get(mint) || []).map(compact),
+        holders: w.holders,
+        meta: meta.get(mint) || null,
+        solUsd: gmgnState.solUsd,
+      };
+      res.write(`event: init\ndata: ${JSON.stringify(init)}\n\n`);
+      w.clients.add(res);
+      w.lastViewer = Date.now();
+      req.on("close", () => { w.clients.delete(res); w.lastViewer = Date.now(); });
+      return;
+    }
+    if (url.pathname === "/api/kline") {
+      const mint = url.searchParams.get("mint") || "";
+      const resolution = url.searchParams.get("res");
+      const pages = Math.min(8, Math.max(1, Number(url.searchParams.get("pages") || 2)));
+      if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint) || !["1s", "30s", "1m", "5m"].includes(resolution)) { res.writeHead(400).end("bad request"); return; }
+      gmgnKline(mint, resolution, pages)
+        .then((list) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ list })))
+        .catch((e) => res.writeHead(502, { "content-type": "application/json" }).end(JSON.stringify({ error: e.message, list: [] })));
+      return;
+    }
     if (url.pathname === "/trades") {
       // Every trade of one coin still in memory (last 60s), newest last.
       const mint = url.searchParams.get("mint") || "";
@@ -316,7 +583,7 @@ http
       res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ trades: list, meta: metaFor([mint]) }));
       return;
     }
-    const file = path.join(ROOT, "public", url.pathname === "/" ? "index.html" : path.normalize(url.pathname));
+    const file = path.join(ROOT, "public", url.pathname === "/" ? "index.html" : url.pathname === "/map" ? "map.html" : url.pathname.startsWith("/token/") ? "token.html" : path.normalize(url.pathname));
     if (!file.startsWith(path.join(ROOT, "public"))) { res.writeHead(403).end(); return; }
     fs.readFile(file, (err, buf) => {
       if (err) { res.writeHead(404).end("not found"); return; }

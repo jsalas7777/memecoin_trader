@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Token · live</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/map.css">
+  <link rel="stylesheet" href="/token.css">
+</head>
+<body class="night-body">
+  <main class="viz-root night">
+    <header class="top">
+      <div>
+        <nav class="nav" aria-label="Pages"><a href="/">Board</a><a href="/map">Flow map</a><a href="" aria-current="page" id="navToken">Token</a></nav>
+        <div class="tok-head">
+          <img id="tIcon" alt="" hidden referrerpolicy="no-referrer"><span class="tok-ph" id="tPh"></span>
+          <div class="tok-txt">
+            <h1><span id="tSym">…</span> <span class="muted" id="tName"></span>
+              <a class="gmgn-btn" id="lGmgn" target="_blank" rel="noopener" title="Open this coin on GMGN">Open on GMGN ↗</a></h1>
+            <div class="tok-mint">
+              <code id="tMint"></code>
+              <button class="mini" id="copy" title="Copy address">Copy</button>
+              <a class="mini" id="lScan" target="_blank" rel="noopener">Solscan ↗</a>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="status" id="status"><span class="dot"></span><span id="statusText">connecting…</span></div>
+    </header>
+
+    <section class="kpis tok-kpis">
+      <div class="kpi"><div class="label">Price</div><div class="value" id="kPrice">–</div><div class="kpi-sub" id="kPriceSol"></div></div>
+      <div class="kpi"><div class="label">Market cap</div><div class="value" id="kMc">–</div><div class="kpi-sub" id="kMcSub"></div></div>
+      <div class="kpi"><div class="label">Holders</div><div class="value" id="kHolders">–</div><div class="kpi-sub" id="kHoldersSub">sampled every 10s</div></div>
+      <div class="kpi"><div class="label">Transactions · last 5m</div><div class="value" id="kTx">–</div><div class="kpi-sub" id="kTxSub"></div></div>
+      <div class="kpi"><div class="label">Net SOL flow · last 5m</div><div class="value" id="kNet">–</div><div class="kpi-sub" id="kNetSub"></div></div>
+    </section>
+
+    <section class="controls" aria-label="Chart controls">
+      <div class="seg" role="radiogroup" aria-label="Timeframe" id="res">
+        <button role="radio" data-v="1" aria-checked="true">1s</button>
+        <button role="radio" data-v="30" aria-checked="false">30s</button>
+        <button role="radio" data-v="60" aria-checked="false">60s</button>
+        <button role="radio" data-v="360" aria-checked="false">6m</button>
+      </div>
+      <button class="pause of-btn" id="flowBtn" aria-pressed="false" title="Footprint: buy and sell volume per price row inside each time block (O)">Order flow</button>
+      <div class="seg" role="radiogroup" aria-label="Price unit" id="unit">
+        <button role="radio" data-v="mc" aria-checked="true">MC</button>
+        <button role="radio" data-v="price" aria-checked="false">Price</button>
+      </div>
+      <label class="chk" title="Bots that buy and sell this coin in one transaction: count only their net SOL"><input type="checkbox" id="netRT" checked> Net bot round trips</label>
+      <button class="pause" id="liveBtn" hidden title="Jump back to the latest candle (L)">Go live ▸</button>
+      <div class="legend" id="legend">
+        <span><i class="sw up"></i>Up</span><span><i class="sw down"></i>Down</span>
+        <span><i class="sw buy"></i>Buys</span><span><i class="sw sell"></i>Sells</span>
+      </div>
+    </section>
+
+    <div class="tok-main">
+      <section class="chart-wrap" id="wrap" aria-label="Chart">
+        <canvas id="chart" role="img" aria-label="Price, volume, transactions and holders over time"></canvas>
+        <p class="chart-note" id="note"></p>
+      </section>
+
+      <section class="feed tok-feed" aria-label="This coin's trades">
+        <div class="feed-head"><div><h2>Trades</h2><div class="muted small" id="feedSub">newest first</div></div></div>
+        <div class="fthead tthead"><span>Time</span><span>Side</span><span class="num">SOL</span><span class="num" id="feedPx">MC</span><span>Wallet</span><span></span></div>
+        <div class="flist" id="flist"></div>
+        <p class="empty" id="fempty">Waiting for trades…</p>
+      </section>
+    </div>
+    <p class="foot" id="foot"></p>
+    <div class="tip" id="tip" role="tooltip" hidden></div>
+  </main>
+  <script src="/token.js"></script>
+</body>
+</html>

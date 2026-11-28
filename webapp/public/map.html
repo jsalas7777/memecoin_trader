@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SOL flow map · live</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/map.css">
+</head>
+<body class="night-body">
+  <main class="viz-root night">
+    <header class="top">
+      <div>
+        <nav class="nav" aria-label="Pages"><a href="/">Board</a><a href="/map" aria-current="page">Flow map</a></nav>
+        <h1>SOL flow map <span class="muted">where the SOL is going</span></h1>
+        <p class="sub">Each river carries SOL. Buys flow in from the left, sells flow out to the right. Thicker river = more SOL.</p>
+      </div>
+      <div class="status" id="status"><span class="dot"></span><span id="statusText">connecting…</span></div>
+    </header>
+
+    <section class="controls" aria-label="Controls">
+      <div class="seg" role="radiogroup" aria-label="Time window" id="windows">
+        <button role="radio" data-w="10" aria-checked="false">Last 10s</button>
+        <button role="radio" data-w="60" aria-checked="true">1m</button>
+        <button role="radio" data-w="300" aria-checked="false">5m</button>
+        <button role="radio" data-w="900" aria-checked="false">15m</button>
+      </div>
+      <div class="seg" role="radiogroup" aria-label="Sort coins by" id="sort">
+        <button role="radio" data-v="gross" aria-checked="true" title="SOL in + SOL out">Most flow</button>
+        <button role="radio" data-v="netin" aria-checked="false" title="SOL in − SOL out, largest first">Net inflow</button>
+        <button role="radio" data-v="netout" aria-checked="false" title="SOL out − SOL in, largest first">Net outflow</button>
+      </div>
+      <div class="seg" role="radiogroup" aria-label="Coins shown" id="topn">
+        <button role="radio" data-v="15" aria-checked="false">Top 15</button>
+        <button role="radio" data-v="25" aria-checked="true">25</button>
+        <button role="radio" data-v="40" aria-checked="false">40</button>
+      </div>
+      <div class="seg" role="radiogroup" aria-label="River width scale" id="scale">
+        <button role="radio" data-v="linear" aria-checked="true" title="Width proportional to SOL">Linear</button>
+        <button role="radio" data-v="sqrt" aria-checked="false" title="Square-root width: small flows stay visible">√</button>
+      </div>
+      <button class="pause" id="pause" aria-pressed="false" title="Freeze the map (space)">Pause</button>
+      <div class="legend" aria-label="Legend">
+        <span><i class="sw buy"></i>SOL in · buys</span>
+        <span><i class="sw sell"></i>SOL out · sells</span>
+      </div>
+    </section>
+
+    <section class="kpis map-kpis">
+      <div class="kpi"><div class="label" id="kInLabel">SOL in · last 1m</div><div class="value in" id="kIn">–</div></div>
+      <div class="kpi"><div class="label">SOL out</div><div class="value out" id="kOut">–</div></div>
+      <div class="kpi"><div class="label">Net flow</div><div class="value" id="kNet">–</div></div>
+      <div class="kpi"><div class="label">Coins with SOL flow</div><div class="value" id="kCoins">–</div></div>
+    </section>
+
+    <p class="note" id="coverage" hidden></p>
+
+    <section class="map-wrap" id="wrap" aria-label="SOL flow map">
+      <canvas id="map" role="img" aria-label="River map of SOL flowing into and out of memecoins"></canvas>
+    </section>
+
+    <section class="movers">
+      <div class="mlist"><h2><i class="sw buy"></i>Biggest net inflow</h2><ol id="mIn"></ol></div>
+      <div class="mlist"><h2><i class="sw sell"></i>Biggest net outflow</h2><ol id="mOut"></ol></div>
+    </section>
+    <p class="foot">pump.fun + PumpSwap trades against SOL. A dot is one trade as it lands; its size follows the SOL amount.
+      Hover a river or a coin for numbers, click it to open the coin's page.</p>
+    <div class="tip" id="tip" role="tooltip" hidden></div>
+  </main>
+  <script src="/map.js"></script>
+</body>
+</html>

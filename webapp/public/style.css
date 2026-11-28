@@ -137,7 +137,7 @@ h1 { font-size: 22px; margin: 0 0 4px; letter-spacing: -0.01em; }
 .side { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; font-size: 11.5px; }
 .side::before { content: ""; width: 8px; height: 8px; border-radius: 2px; background: var(--buy); }
 .side.sell::before { background: var(--sell); }
-.ftr .fcoin { font: inherit; color: var(--text-primary); background: none; border: 0; padding: 0; text-align: left; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ftr .fcoin { font: inherit; color: var(--text-primary); text-decoration: none; background: none; border: 0; padding: 0; text-align: left; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ftr .fcoin:hover { text-decoration: underline; }
 .ftr .fsol { text-align: right; }
 .ftr .fwallet { font: 11.5px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text-secondary); text-decoration: none; }
@@ -150,3 +150,9 @@ h1 { font-size: 22px; margin: 0 0 4px; letter-spacing: -0.01em; }
   .thead, .row { grid-template-columns: 26px minmax(100px, 1fr) minmax(50px, 1fr) 40px 58px; }
   .thead span:nth-child(n+5):nth-child(-n+7), .row > :nth-child(n+5):nth-child(-n+7) { display: none; }
 }
+
+/* page nav (board / flow map) */
+.nav { display: flex; gap: 4px; margin-bottom: 10px; }
+.nav a { font-size: 13px; color: var(--text-secondary); text-decoration: none; padding: 4px 10px; border-radius: 999px; border: 1px solid transparent; }
+.nav a:hover { color: var(--text-primary); }
+.nav a[aria-current="page"] { color: var(--text-primary); border-color: var(--border); background: var(--surface-1); }
