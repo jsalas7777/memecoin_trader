@@ -162,3 +162,35 @@ h1 { font-size: 22px; margin: 0 0 4px; letter-spacing: -0.01em; }
 .real.hi { color: #fff; background: #0a9c25; }
 .real.mid { color: #191919; background: var(--warning); }
 .real.lo { color: #fff; background: var(--critical); }
+
+/* real-flow alerts */
+.alerts { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; margin-bottom: 12px; overflow: hidden; }
+.al-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; padding: 12px 14px 6px; }
+.alerts h2 { font-size: 15px; margin: 0 0 2px; }
+.al-ctl { display: flex; gap: 6px; }
+.al-ctl .tbtn[aria-pressed="true"] { border-color: var(--buy); color: var(--buy); }
+.al-sum { display: flex; flex-wrap: wrap; gap: 6px 18px; padding: 0 14px 10px; font-size: 13px; color: var(--text-secondary); }
+.al-sum b { color: var(--text-primary); font-weight: 600; }
+.al-row { display: grid; grid-template-columns: 70px minmax(90px, 1fr) minmax(220px, 2.4fr) 130px 70px 62px 62px 62px 62px 62px; gap: 10px; align-items: center; padding: 0 14px; min-height: 40px; }
+.al-th { min-height: 30px; font-size: 12px; color: var(--text-secondary); border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+.al-list { max-height: 330px; overflow-y: auto; }
+.al-list .al-row { border-bottom: 1px solid var(--grid); cursor: pointer; font-size: 13px; }
+.al-list .al-row:hover { background: color-mix(in srgb, var(--text-primary) 4%, transparent); }
+.al-list .al-row.new { animation: alflash 2.4s ease-out; }
+@keyframes alflash { from { background: color-mix(in srgb, var(--good) 22%, transparent); } to { background: transparent; } }
+.al-time { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text-secondary); }
+.al-coin { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.al-coin img, .al-coin .ph { width: 22px; height: 22px; border-radius: 50%; flex: none; object-fit: cover; background: var(--grid); }
+.al-coin a { color: var(--text-primary); font-weight: 600; text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.al-coin a:hover { text-decoration: underline; }
+.al-why { font-size: 12px; color: var(--text-secondary); line-height: 1.35; }
+.al-why b { color: var(--text-primary); font-weight: 600; }
+.al-spark { width: 130px; height: 26px; display: block; }
+.al-ret { text-align: right; font-weight: 600; white-space: nowrap; }
+.al-ret.up { color: var(--good); }
+.al-ret.down { color: var(--critical); }
+.al-ret.wait { color: var(--text-secondary); font-weight: 400; font-size: 12px; }
+@media (max-width: 1100px) {
+  .al-row { grid-template-columns: 64px minmax(80px, 1fr) minmax(160px, 2fr) 62px 62px 62px; }
+  .al-row > :nth-child(4), .al-row > :nth-child(5), .al-row > :nth-child(9), .al-row > :nth-child(10) { display: none; }
+}

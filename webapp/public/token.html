@@ -71,6 +71,58 @@
         <p class="empty" id="fempty">Waiting for trades…</p>
       </section>
     </div>
+    <section class="dr" id="dr" aria-label="Dump risk">
+      <div class="wmap-head">
+        <div>
+          <h2>Dump risk</h2>
+          <div class="muted small">Who holds this coin, where they bought it, and what the price does if they sell.</div>
+        </div>
+        <div class="muted small dr-src" id="drSrc"></div>
+      </div>
+      <div class="dr-grid">
+        <div class="dr-card">
+          <div class="dr-title">Holder P&amp;L map <span class="muted">· supply held by the market cap each wallet bought at · left of “now” is in profit</span></div>
+          <div class="wm-stats" id="pnlStats"></div>
+          <div class="dr-cv"><canvas id="drPnl" role="img" aria-label="Share of supply held, by the market cap each holder bought at"></canvas></div>
+        </div>
+        <div class="dr-card">
+          <div class="dr-title">Dump simulator <span class="muted">· if these wallets sell into the pool</span></div>
+          <div class="sim-ctl">
+            <div class="seg" role="radiogroup" aria-label="Who sells" id="simGroup">
+              <button role="radio" data-v="top1" aria-checked="false">Top 1</button>
+              <button role="radio" data-v="top5" aria-checked="false">Top 5</button>
+              <button role="radio" data-v="top10" aria-checked="true">Top 10</button>
+              <button role="radio" data-v="top20" aria-checked="false">Top 20</button>
+              <button role="radio" data-v="insiders" aria-checked="false" title="Dev team, bundlers, snipers and insiders">Insiders</button>
+              <button role="radio" data-v="winners" aria-checked="false" title="Wallets up 5× or more">Up 5×+</button>
+            </div>
+            <label class="sim-n">Top <input type="range" id="simN" min="1" max="50" value="10"> <b id="simNv">10</b></label>
+          </div>
+          <div id="simOut" class="sim-out"></div>
+          <div class="dr-cv"><canvas id="drSim" role="img" aria-label="Market cap after the selected wallets sell, one after another"></canvas></div>
+        </div>
+      </div>
+      <div class="dr-card dr-heat">
+        <div class="heat-head">
+          <div class="dr-title">Holder heat map <span class="muted">· each square is a holder · size = share of supply · colour = current P&amp;L · ▼ = sold 0.05+ SOL in the last 60s · click to open on GMGN</span></div>
+          <div class="heat-ctl">
+            <div class="heat-legend" id="heatLegend"></div>
+            <div class="seg" role="radiogroup" aria-label="Square colour" id="heatMode">
+              <button role="radio" data-v="pnl" aria-checked="true">P&amp;L</button>
+              <button role="radio" data-v="group" aria-checked="false">Group</button>
+            </div>
+          </div>
+        </div>
+        <div class="wm-stats" id="heatStats"></div>
+        <div class="dr-cv"><canvas id="drHeat" role="img" aria-label="Holders as squares sized by holdings and coloured by profit or loss"></canvas></div>
+      </div>
+      <div class="dr-card dr-supply">
+        <div class="dr-title">Who holds the supply</div>
+        <div class="dr-warn" id="drWarn"></div>
+        <div class="dr-bar" id="drBar"></div>
+        <div class="dr-legend" id="drLegend"></div>
+      </div>
+    </section>
     <section class="wmap" aria-label="Wallet flow map">
       <div class="wmap-head">
         <div>
@@ -103,5 +155,6 @@
   <script src="/realflow.js"></script>
   <script src="/token.js"></script>
   <script src="/walletmap.js"></script>
+  <script src="/dumprisk.js"></script>
 </body>
 </html>

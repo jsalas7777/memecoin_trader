@@ -107,6 +107,71 @@ Click a coin's name anywhere (board ranking, live trades, top coin, flow map) to
 - Data: `/token-stream?mint=` (SSE), `/api/kline` (GMGN proxy, cached 20s). Set
   `GMGN_API_KEY` for reliable GMGN data. Without it the shared public test key is used.
 
+## Dump risk (token page)
+
+Below the chart, three panels show who holds the coin, where they bought it, and what the
+price does if they sell.
+
+- **Holder P&L map:** a bar chart of the supply held, by the market cap each wallet bought at
+  (its average cost). The white line is today's market cap: everything to its left is in profit,
+  and the dashed lines mark wallets that are up 2×, 5×, 10× or 100×. Bars are coloured by group
+  (dev team, bundlers, snipers, bots, fresh wallets, whales). Holdings that came in by transfer
+  sit in a "cost ?" column. Hover a bar to see its wallets.
+- **Dump simulator:** pick who sells (top 1/5/10/20, a top-N slider, insiders, or wallets up
+  5×+). It sells their tokens into the coin's own pump.fun curve or PumpSwap pool, largest
+  wallet first, using the reserves from the last trade. It shows the market cap after, the SOL
+  they would take out, and how many minutes of real buying (bots removed, at the last 5 minutes'
+  pace) it would take to put that SOL back. Each dot on the curve is one wallet.
+- **Holder heat map:** every holder as a square (a treemap). Size is its share of supply,
+  colour its current P&L (full green at +900%, full red at −75%, grey when the cost is unknown),
+  or its group with the Group toggle. Squares show share, P&L, wallet and group, and get a red
+  outline and ▼ when the wallet sold 0.05+ SOL in the last 60 seconds. Click one to open the
+  wallet on GMGN.
+- **Who holds the supply:** a bar of the supply split by group, including the pool / curve
+  (tokens nobody can dump) and holders outside the top 100. The table shows each group's share,
+  wallets, how much of their tokens are in profit, how much of what they bought they have
+  already sold, and the SOL they put in or took out in the last 5 minutes. Warning tags light up
+  for dev, bundler or sniper selling, insiders holding 8%+ / 20%+, the top 10 holding 25%+ / 40%+,
+  fresh wallets holding 15%+, and 20%+ of supply being up 5× or more.
+
+Holders come from GMGN's top 100 (`/api/holders`, the call costs 5 GMGN points, so the server
+caches it for a minute) and are kept live with this page's trades in between. Groups come from
+GMGN's tags plus our own bot detection. Without GMGN the panels fall back to wallets seen trading
+in the server's own history, which misses anyone who bought earlier.
+
+Limits: the simulator ignores other buyers and sellers in the meantime, and fees are
+approximate (1.25% on the curve, 0.3% on PumpSwap). On a coin still on the curve, a big sell can
+only take out the SOL the curve actually holds.
+
+## Real-flow alerts (board)
+
+The server watches every coin every second and fires an alert when **real** buying (bots
+removed) takes off. All of these must hold:
+
+| rule | default |
+|---|---|
+| real net inflow in the last 10s | ≥ 1.5 SOL |
+| real buy inflow in the last 10s vs its average per 10s over the previous 5 min | ≥ 3× (average floored at 0.2 SOL) |
+| real buyers in the last 30s who never traded the coin before | ≥ 8 |
+| top 5 buyers' share of real buy SOL (30s) | ≤ 60% |
+| real share of SOL volume (60s) | ≥ 40% |
+
+One alert per coin per 3 minutes, and none in the first 2 minutes after the server starts.
+The thresholds are `SCREEN` in `server.js`.
+
+- The **alert panel** at the top of the board lists alerts as they fire: why (how many times
+  normal, real net SOL, new buyers, concentration, real %), a 60s sparkline of real net flow,
+  market cap at the alert, and the price change **1m / 5m / 15m** later plus the best and worst
+  price within 15 minutes. Results fill in as time passes. Click a row to open the coin's page.
+- **Scorecard** above the list: share of alerts up after 5m, average and median change at
+  1m / 5m / 15m, and average peak and low. Use it to judge and tune the rules.
+- **Sound** and **browser notifications** (shown when the tab isn't visible) can be turned on;
+  the choice is remembered.
+- Alerts and their scores are saved to `data/alerts.jsonl` (git-ignored), so the scorecard
+  builds up across restarts. An alert still inside its 15 minutes when the server stops is
+  marked incomplete (its coin's trade history is gone).
+- Stream: `/alerts-stream` (SSE).
+
 ## Real flow (bots removed)
 
 `public/realflow.js` labels every trade real or bot. The server and the token page use the

@@ -45,6 +45,28 @@
       </div>
     </section>
 
+    <section class="alerts" aria-label="Real-flow alerts">
+      <div class="al-head">
+        <div>
+          <h2>Real-flow alerts</h2>
+          <div class="muted small" id="alRules">Fires when real net inflow (bots removed) speeds up, driven by many new real buyers.</div>
+        </div>
+        <div class="al-ctl">
+          <button class="tbtn" id="alSound" aria-pressed="false" title="Play a sound on each new alert">🔈 Sound off</button>
+          <button class="tbtn" id="alNotify" aria-pressed="false" title="Browser notification on each new alert">Notifications off</button>
+        </div>
+      </div>
+      <div class="al-sum" id="alSum"></div>
+      <div class="al-table">
+        <div class="al-row al-th">
+          <span>Time</span><span>Coin</span><span>Why it fired</span><span>Real net flow · 60s</span>
+          <span class="num">MC</span><span class="num" title="Price change 1 minute after the alert">1m</span><span class="num" title="Price change 5 minutes after the alert">5m</span><span class="num" title="Price change 15 minutes after the alert">15m</span><span class="num" title="Best price within 15 minutes of the alert">Peak</span><span class="num" title="Worst price within 15 minutes of the alert">Low</span>
+        </div>
+        <div class="al-list" id="alList"></div>
+        <p class="empty" id="alEmpty">No alerts yet. They appear here the moment a coin's real buying takes off.</p>
+      </div>
+    </section>
+
     <div class="main">
       <section class="board" aria-label="Ranking">
         <div class="thead">
@@ -71,5 +93,6 @@
     <div class="tip" id="tip" role="tooltip" hidden></div>
   </main>
   <script src="/app.js"></script>
+  <script src="/alerts.js"></script>
 </body>
 </html>

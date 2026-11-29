@@ -136,10 +136,13 @@ function onLogs(v, slot) {
     const disc = b.toString("hex", 0, 8);
     if (disc === D_PUMP_TRADE && b.length >= 97 && running === PUMP_FUN) {
       // mint[8..40] sol_amount u64[40] token_amount u64[48] is_buy u8[56] user[57..89]
-      record({ t: now, slot, sig: v.signature, mint: b58(b.subarray(8, 40)), buy: b[56] === 1, sol: Number(b.readBigUInt64LE(40)) / 1e9, tok: Number(b.readBigUInt64LE(48)), user: b58(b.subarray(57, 89)), venue: "pump" });
+      // virtual reserves after the trade [97] SOL, [105] tokens (the curve prices on these)
+      const rv = b.length >= 113 ? { rs: Number(b.readBigUInt64LE(97)) / 1e9, rt: Number(b.readBigUInt64LE(105)) } : {};
+      record({ t: now, slot, sig: v.signature, mint: b58(b.subarray(8, 40)), buy: b[56] === 1, sol: Number(b.readBigUInt64LE(40)) / 1e9, tok: Number(b.readBigUInt64LE(48)), user: b58(b.subarray(57, 89)), venue: "pump", ...rv });
     } else if ((disc === D_AMM_BUY || disc === D_AMM_SELL) && b.length >= 184 && running === PUMP_SWAP) {
       // timestamp[8] base_amount[16] ... quote_amount[64] ... pool[120..152] user[152..184]
-      const ev = { t: now, slot, sig: v.signature, poolBuy: disc === D_AMM_BUY, base: Number(b.readBigUInt64LE(16)), quote: Number(b.readBigUInt64LE(64)), user: b58(b.subarray(152, 184)) };
+      const ev = { t: now, slot, sig: v.signature, poolBuy: disc === D_AMM_BUY, base: Number(b.readBigUInt64LE(16)), quote: Number(b.readBigUInt64LE(64)), user: b58(b.subarray(152, 184)),
+        rb: Number(b.readBigUInt64LE(48)), rq: Number(b.readBigUInt64LE(56)) }; // pool reserves BEFORE the trade
       const pool = b58(b.subarray(120, 152));
       const info = poolMint.get(pool);
       if (info) recordAmm(ev, info);
@@ -157,7 +160,11 @@ function recordAmm(ev, info) {
   const buy = info.solIsBase ? !ev.poolBuy : ev.poolBuy;
   const sol = info.solIsBase ? ev.base / 1e9 : info.solIsQuote ? ev.quote / 1e9 : 0;
   const tok = info.solIsBase ? ev.quote : ev.base; // raw token units (divide by 10^decimals)
-  record({ t: ev.t, slot: ev.slot, sig: ev.sig, mint: info.mint, buy, sol, tok, user: ev.user, venue: "pumpswap" });
+  // pool reserves after the trade (the event carries them from before it)
+  const rb = ev.poolBuy ? ev.rb - ev.base : ev.rb + ev.base;
+  const rq = ev.poolBuy ? ev.rq + ev.quote : ev.rq - ev.quote;
+  const rv = info.solIsBase ? { rs: rb / 1e9, rt: rq } : info.solIsQuote ? { rs: rq / 1e9, rt: rb } : {};
+  record({ t: ev.t, slot: ev.slot, sig: ev.sig, mint: info.mint, buy, sol, tok, user: ev.user, venue: "pumpswap", ...rv });
 }
 
 const outbox = []; // trades not yet sent to browsers (the live trade list)
@@ -530,7 +537,7 @@ setInterval(() => {
   }
 }, 10_000);
 
-const compact = (tr) => ({ id: tr.id, t: tr.t, slot: tr.slot, sig: tr.sig, buy: tr.buy, sol: tr.sol, tok: tr.tok, user: tr.user, venue: tr.venue });
+const compact = (tr) => ({ id: tr.id, t: tr.t, slot: tr.slot, sig: tr.sig, buy: tr.buy, sol: tr.sol, tok: tr.tok, user: tr.user, venue: tr.venue, rs: tr.rs, rt: tr.rt });
 
 function watchOf(mint) {
   let w = tokenWatch.get(mint);
@@ -553,14 +560,21 @@ setInterval(() => {
 }, TICK_MS);
 
 // GMGN: request pacing, SOL/USD and holder counts.
-const gmgnState = { solUsd: null, next: 0, error: "" };
-async function gmgn(pathname, params) {
+const gmgnState = { solUsd: null, next: 0, error: "", pausedUntil: 0 };
+// points: GMGN's cost of the call (token_top_holders costs 5, most others 1)
+async function gmgn(pathname, params, points = 1) {
+  if (Date.now() < gmgnState.pausedUntil) throw new Error(`GMGN ${pathname}: rate-limited, paused ${Math.ceil((gmgnState.pausedUntil - Date.now()) / 1000)}s`);
   const wait = gmgnState.next - Date.now();
-  gmgnState.next = Math.max(Date.now(), gmgnState.next) + 450; // stay well under the free 5 points/s
+  gmgnState.next = Math.max(Date.now(), gmgnState.next) + 450 * points; // stay well under the free 5 points/s
   if (wait > 0) await new Promise((r) => setTimeout(r, wait));
   const q = new URLSearchParams({ ...params, timestamp: String(Math.floor(Date.now() / 1000)), client_id: crypto.randomUUID() });
   const r = await fetch(`https://openapi.gmgn.ai${pathname}?${q}`, { headers: { "X-APIKEY": GMGN_KEY } });
   const j = await r.json().catch(() => ({ error: `HTTP ${r.status}` }));
+  if (r.status === 429 || j.code === 429) {
+    // keep quiet for a while: hammering a rate-limited key gets the IP banned for longer
+    gmgnState.pausedUntil = Date.now() + 90_000;
+    console.error(`[gmgn] rate-limited (${j.message || j.error || 429}); pausing GMGN calls 90s`);
+  }
   if (j.code !== 0) throw new Error(`GMGN ${pathname}: ${j.error || j.message || r.status}`);
   return j.data;
 }
@@ -619,6 +633,204 @@ async function gmgnKline(mint, resolution, pages) {
   return res;
 }
 
+// Top 100 holders from GMGN (balance, average cost, profit, tags such as dev team / bundler /
+// sniper), for the token page's holder P&L map, dump simulator and supply bar. The call costs
+// 5 GMGN points, so it is cached for a minute and shared by every open page.
+const holdersCache = new Map(); // mint -> {at, data, pending}
+const HOLDERS_TTL = 60_000;
+function gmgnHolders(mint) {
+  const hit = holdersCache.get(mint);
+  if (hit?.pending) return hit.pending;
+  if (hit?.data && Date.now() - hit.at < HOLDERS_TTL) return Promise.resolve(hit.data);
+  const pending = gmgn("/v1/market/token_top_holders", { chain: "sol", address: mint, limit: "100", order_by: "amount_percentage", direction: "desc" }, 5)
+    .then((d) => {
+      const list = (d?.list || []).map((h) => ({
+        a: h.address,
+        pool: h.addr_type === 2, // liquidity pool / bonding curve, not a holder
+        ex: h.exchange || "",
+        bal: Number(h.balance) || 0, // tokens (UI units)
+        val: Number(h.usd_value) || 0, // USD value of the balance at GMGN's price
+        bought: Number(h.buy_amount_cur) || 0, // tokens bought in total
+        soldTok: Number(h.sell_amount_cur) || 0, // tokens sold in total
+        pct: Number(h.amount_percentage) || 0, // share of supply 0..1
+        cost: Number(h.avg_cost) || 0, // average buy price, USD per token (0 = unknown)
+        up: Number(h.unrealized_profit) || 0, // USD
+        sold: Number(h.sell_amount_percentage) || 0, // share of what it bought that it has sold 0..1
+        buyUsd: Number(h.buy_volume_cur) || 0,
+        sellUsd: Number(h.sell_volume_cur) || 0,
+        nb: h.buy_tx_count_cur || 0,
+        ns: h.sell_tx_count_cur || 0,
+        tags: [...new Set([...(h.maker_token_tags || []), ...(h.tags || [])])],
+        fresh: !!h.is_new,
+        xfer: !!h.transfer_in, // holding came in by transfer, not bought
+        since: (h.start_holding_at || 0) * 1000,
+        last: (h.last_active_timestamp || 0) * 1000,
+      }));
+      const data = { at: Date.now(), list };
+      holdersCache.set(mint, { at: data.at, data });
+      if (holdersCache.size > 100) holdersCache.delete(holdersCache.keys().next().value);
+      return data;
+    })
+    .catch((e) => {
+      if (hit?.data) { holdersCache.set(mint, { at: hit.at, data: hit.data }); return { ...hit.data, stale: e.message }; }
+      holdersCache.delete(mint);
+      throw e;
+    });
+  holdersCache.set(mint, { ...hit, pending });
+  return pending;
+}
+
+// ---------------------------------------------------------------- real-flow alerts (screener)
+// Every second, look for coins where REAL net inflow (bots removed) suddenly speeds up, driven
+// by many new real buyers and not concentrated in a few wallets. Each alert is scored with
+// the price 1, 5 and 15 minutes later. Alerts and scores are saved to data/alerts.jsonl so
+// the scorecard survives restarts.
+const SCREEN = {
+  netSol10: 1.5, // real net inflow in the last 10s, SOL
+  ratio: 3, // real buy inflow in the last 10s vs its average per 10s over the previous 5 min
+  baseFloor: 0.2, // SOL per 10s: floor for that average (new coins have no history)
+  newBuyers30: 8, // real buyer wallets in the last 30s that never traded the coin before
+  top5Max: 0.6, // max share of real buy SOL (last 30s) from the top 5 buyers
+  realMin: 0.4, // min real share of SOL volume (last 60s)
+  cooldownMs: 3 * 60_000, // one alert per coin per 3 minutes
+  warmupMs: 2 * 60_000, // no alerts in the first 2 minutes after the server starts
+};
+const HORIZONS = [1, 5, 15]; // minutes
+const alerts = []; // oldest first
+const alertById = new Map();
+const lastAlertAt = new Map(); // mint -> time
+const alertClients = new Set();
+const ALERT_FILE = path.join(ROOT, "data", "alerts.jsonl");
+let nextAlertId = 1;
+
+// load saved alerts and their scores
+try {
+  for (const line of fs.readFileSync(ALERT_FILE, "utf8").split("\n")) {
+    if (!line.trim()) continue;
+    const e = JSON.parse(line);
+    if (e.type === "alert") { alertById.set(e.a.id, e.a); alerts.push(e.a); nextAlertId = Math.max(nextAlertId, e.a.id + 1); }
+    else if (e.type === "score" && alertById.has(e.id)) Object.assign(alertById.get(e.id), e.s);
+  }
+  // alerts that were still being scored when the server stopped can't be finished (no history)
+  for (const a of alerts) if (!a.done) { a.done = true; a.incomplete = true; }
+  console.log(`[alerts] loaded ${alerts.length} saved alerts`);
+} catch (e) { if (e.code !== "ENOENT") console.error("[alerts] load failed:", e.message); }
+function saveAlertEvent(e) {
+  fs.mkdir(path.dirname(ALERT_FILE), { recursive: true }, () => fs.appendFile(ALERT_FILE, JSON.stringify(e) + "\n", () => {}));
+}
+
+// last price (SOL per raw token unit) at or before time t; tiny trades have imprecise prices
+function priceAt(h, t) {
+  for (let i = h.length - 1; i >= 0; i--) if (h[i].t <= t && h[i].sol >= 0.0001 && h[i].tok > 0) return h[i].sol / h[i].tok;
+  return null;
+}
+function mcUsd(mint, p) {
+  const m = meta.get(mint);
+  if (!p || !m || m.decimals == null || !gmgnState.solUsd) return null;
+  return p * 10 ** m.decimals * gmgnState.solUsd * (m.supply || 1e9);
+}
+
+function screen() {
+  const now = Date.now();
+  if (now - stats.since < SCREEN.warmupMs) return; // right after start every coin lacks history and looks like a spike
+  const fresh = [];
+  for (const [mint, h] of hist) {
+    if (!h.length || now - h[h.length - 1].t > 10_000) continue;
+    if (now - (lastAlertAt.get(mint) || 0) < SCREEN.cooldownMs) continue;
+    // cheap checks first: real net inflow and acceleration (classified trades only)
+    const t10 = now - 10_000, tBase = t10 - 300_000;
+    let in10 = 0, net10 = 0, inBase = 0;
+    for (let i = h.length - 1; i >= 0 && h[i].t >= tBase; i--) {
+      const tr = h[i];
+      if (!tr.cls || !tr.rv) continue;
+      if (tr.t >= t10) { net10 += tr.rv; if (tr.rv > 0) in10 += tr.rv; }
+      else if (tr.rv > 0) inBase += tr.rv;
+    }
+    if (net10 < SCREEN.netSol10) continue;
+    const span = Math.min(300_000, t10 - Math.max(h[0].t, stats.since));
+    const base = Math.max(SCREEN.baseFloor, span > 0 ? inBase / (span / 10_000) : 0);
+    const ratio = in10 / base;
+    if (ratio < SCREEN.ratio) continue;
+    // breadth, concentration and real share
+    const t30 = now - 30_000, t60 = now - 60_000;
+    const seenBefore = new Set(), buyers = new Map();
+    let raw60 = 0, real60 = 0;
+    for (const tr of h) {
+      if (tr.t < t30) seenBefore.add(tr.user);
+      if (tr.t >= t60) { raw60 += tr.sol; if (tr.cls) real60 += Math.abs(tr.rv); }
+      if (tr.t >= t30 && tr.cls && tr.rv > 0) buyers.set(tr.user, (buyers.get(tr.user) || 0) + tr.rv);
+    }
+    const newBuyers = [...buyers.keys()].filter((u) => !seenBefore.has(u)).length;
+    const buySol = [...buyers.values()].reduce((a, b) => a + b, 0);
+    const top5 = buySol ? [...buyers.values()].sort((a, b) => b - a).slice(0, 5).reduce((a, b) => a + b, 0) / buySol : 1;
+    const realPct = raw60 ? real60 / raw60 : 0;
+    if (newBuyers < SCREEN.newBuyers30 || top5 > SCREEN.top5Max || realPct < SCREEN.realMin) continue;
+    const p0 = priceAt(h, now);
+    if (!p0) continue;
+    // real net flow per second over the last 60s, for the sparkline
+    const spark = new Array(60).fill(0);
+    for (let i = h.length - 1; i >= 0 && h[i].t >= t60; i--) if (h[i].cls) spark[59 - Math.floor((now - h[i].t) / 1000)] += h[i].rv;
+    const a = {
+      id: nextAlertId++, t: now, mint, net10: +net10.toFixed(3), in10: +in10.toFixed(3), ratio: +ratio.toFixed(1),
+      newBuyers, buyers: buyers.size, top5: +top5.toFixed(3), realPct: +realPct.toFixed(3),
+      p0, mc0: mcUsd(mint, p0), spark: spark.map((v) => +v.toFixed(3)), ret: {}, peak: 0, trough: 0, done: false,
+    };
+    if (!meta.has(mint)) metaQueue.add(mint);
+    lastAlertAt.set(mint, now);
+    alerts.push(a);
+    alertById.set(a.id, a);
+    if (alerts.length > 2000) alertById.delete(alerts.shift().id);
+    saveAlertEvent({ type: "alert", a });
+    fresh.push(a);
+    console.log(`[alert] ${meta.get(mint)?.symbol || mint} real net +${a.net10} SOL/10s, ${a.ratio}x, ${newBuyers} new buyers`);
+  }
+  if (fresh.length) pushAlerts(fresh);
+}
+setTimeout(() => setInterval(screen, 1000), 500); // half a second after each classification pass
+
+// score open alerts: price change after 1 / 5 / 15 min, plus best and worst price within 15 min
+setInterval(() => {
+  const now = Date.now();
+  const changed = [];
+  for (let i = alerts.length - 1; i >= 0; i--) {
+    const a = alerts[i];
+    if (a.done) { if (now - a.t > 20 * 60_000) break; continue; }
+    const h = hist.get(a.mint) || [];
+    let ch = false;
+    if (a.mc0 == null && (a.mc0 = mcUsd(a.mint, a.p0)) != null) ch = true;
+    const end = Math.min(now, a.t + 15 * 60_000);
+    let hi = a.p0, lo = a.p0;
+    for (const tr of h) if (tr.t > a.t && tr.t <= end && tr.sol >= 0.0001 && tr.tok > 0) { const p = tr.sol / tr.tok; if (p > hi) hi = p; if (p < lo) lo = p; }
+    const peak = +(hi / a.p0 - 1).toFixed(4), trough = +(lo / a.p0 - 1).toFixed(4);
+    if (peak !== a.peak || trough !== a.trough) { a.peak = peak; a.trough = trough; ch = true; }
+    for (const m of HORIZONS) {
+      if (a.ret[m] != null || now < a.t + m * 60_000) continue;
+      const p = priceAt(h, a.t + m * 60_000);
+      a.ret[m] = p ? +(p / a.p0 - 1).toFixed(4) : null;
+      ch = true;
+    }
+    if (a.ret[15] !== undefined && now >= a.t + 15 * 60_000) a.done = true;
+    if (ch) {
+      changed.push(a);
+      saveAlertEvent({ type: "score", id: a.id, s: { ret: a.ret, peak: a.peak, trough: a.trough, mc0: a.mc0, done: a.done } });
+    }
+  }
+  if (changed.length) pushAlerts(changed);
+}, 5000);
+
+function pushAlerts(list) {
+  if (!alertClients.size) return;
+  const payload = `data: ${JSON.stringify({ alerts: list, meta: metaForTop(new Set(list.map((a) => a.mint))) })}\n\n`;
+  for (const res of alertClients) res.write(payload);
+}
+// symbols arrive a moment after an alert: send meta for recent alerts every few seconds
+setInterval(() => {
+  if (!alertClients.size) return;
+  const recent = alerts.slice(-50).map((a) => a.mint);
+  const payload = `data: ${JSON.stringify({ meta: metaForTop(new Set(recent)) })}\n\n`;
+  for (const res of alertClients) res.write(payload);
+}, 3000);
+
 const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml" };
 http
   .createServer((req, res) => {
@@ -631,6 +843,15 @@ http
       res.write(`event: backfill\ndata: ${JSON.stringify({ trades: recent, meta: metaFor(new Set(recent.map((t) => t.mint))) })}\n\n`);
       clients.add(res);
       req.on("close", () => clients.delete(res));
+      return;
+    }
+    if (url.pathname === "/alerts-stream") {
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+      res.write("retry: 2000\n\n");
+      const recent = alerts.slice(-500);
+      res.write(`event: init\ndata: ${JSON.stringify({ alerts: recent, meta: metaForTop(new Set(recent.map((a) => a.mint))), rules: SCREEN })}\n\n`);
+      alertClients.add(res);
+      req.on("close", () => alertClients.delete(res));
       return;
     }
     if (url.pathname === "/flow-stream") {
@@ -673,6 +894,14 @@ http
       if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint) || !["1s", "30s", "1m", "5m"].includes(resolution)) { res.writeHead(400).end("bad request"); return; }
       gmgnKline(mint, resolution, pages)
         .then((list) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ list })))
+        .catch((e) => res.writeHead(502, { "content-type": "application/json" }).end(JSON.stringify({ error: e.message, list: [] })));
+      return;
+    }
+    if (url.pathname === "/api/holders") {
+      const mint = url.searchParams.get("mint") || "";
+      if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint)) { res.writeHead(400).end("bad request"); return; }
+      gmgnHolders(mint)
+        .then((d) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(d)))
         .catch((e) => res.writeHead(502, { "content-type": "application/json" }).end(JSON.stringify({ error: e.message, list: [] })));
       return;
     }
