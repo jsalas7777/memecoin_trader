@@ -47,4 +47,27 @@ body.night-body { background: #0b0d12; }
 .mlist .none { color: var(--text-secondary); font-size: 13px; height: 28px; display: flex; align-items: center; }
 .mlist .none::before { content: none; }
 
+.tracked { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; padding: 10px 14px; margin-bottom: 12px; }
+.tracked h2 { font-size: 13px; font-weight: 600; margin: 0 0 4px; color: var(--text-secondary); }
+.tempty { margin: 0; height: 32px; display: flex; align-items: center; font-size: 13px; color: var(--text-secondary); }
+.tempty[hidden] { display: none; }
+.tcard {
+  display: grid; grid-template-columns: 10px minmax(60px, 140px) 42px 40px 96px 160px minmax(0, 1fr) auto auto;
+  gap: 10px; align-items: center; height: 32px; border-top: 1px solid var(--grid); font-size: 13px;
+}
+.tcard:first-child { border-top: 0; }
+.tdot { width: 10px; height: 10px; border-radius: 50%; background: var(--tc); }
+.tname { color: var(--tc); font-weight: 600; text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tname:hover { text-decoration: underline; }
+.trank { font-weight: 700; font-variant-numeric: tabular-nums; }
+.tdelta { font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.tnet { text-align: right; font-variant-numeric: tabular-nums; color: var(--text-secondary); }
+.tnet.pos { color: var(--buy); }
+.tnet.neg { color: var(--sell); }
+.tspark svg { display: block; }
+.tnote { color: var(--text-secondary); font-size: 12px; }
+.tbtn { background: none; border: 1px solid var(--border); color: var(--text-secondary); border-radius: 6px; padding: 2px 8px; font: inherit; font-size: 12px; cursor: pointer; text-decoration: none; }
+.tbtn:hover { color: var(--text-primary); border-color: var(--text-secondary); }
+@media (max-width: 760px) { .tcard { grid-template-columns: 10px minmax(60px, 1fr) 42px 40px auto auto; } .tcard .tnet, .tcard .tspark, .tcard .tnote { display: none; } }
+
 .foot { color: var(--text-secondary); font-size: 12px; margin: 12px 2px 0; }

@@ -59,6 +59,12 @@
 
     <p class="note" id="coverage" hidden></p>
 
+    <section class="tracked" aria-label="Tracked coins">
+      <h2>Tracking <span class="muted">rank in the current sort, last 5 min</span></h2>
+      <p class="tempty" id="tEmpty">Click a coin on the map to track how its rank moves. ⌘/Ctrl-click opens its page.</p>
+      <div class="tlist" id="tlist"></div>
+    </section>
+
     <section class="map-wrap" id="wrap" aria-label="SOL flow map">
       <canvas id="map" role="img" aria-label="River map of SOL flowing into and out of memecoins"></canvas>
     </section>
@@ -68,7 +74,8 @@
       <div class="mlist"><h2><i class="sw sell"></i>Biggest net outflow</h2><ol id="mOut"></ol></div>
     </section>
     <p class="foot">pump.fun + PumpSwap trades against SOL. A dot is one trade as it lands; its size follows the SOL amount.
-      Hover a river or a coin for numbers, click it to open the coin's page.</p>
+      The number on each coin is its rank, ▲▼ is how many places it moved in the last 30s. Hover a coin to hold the order still;
+      click it to track it, ⌘/Ctrl-click (or middle-click) to open the coin's page.</p>
     <div class="tip" id="tip" role="tooltip" hidden></div>
   </main>
   <script src="/realflow.js"></script>

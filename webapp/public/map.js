@@ -44,22 +44,85 @@ let hover = null; // { mint, part: "node" | "in" | "out" }
 let dpr = 1;
 let cssW = 0, cssH = 0;
 
+// ---------------------------------------------------------------- rank tracking
+// The coin order is re-sorted on every server push. To make that readable:
+//  - every coin shows its rank and how far it moved over the last DELTA_MS,
+//  - the order is held still while the pointer is on a coin (so it can be clicked),
+//  - clicked coins are "tracked": outlined in their own colour, with a rank-history line.
+const SNAP_MS = 1000; // one rank snapshot per second
+const HIST_MS = 5 * 60e3; // kept for 5 minutes
+const DELTA_MS = 30e3; // ▲/▼ compares with the rank this long ago
+const MAX_RANK = 40; // the server sends about the top 40 per ordering; deeper ranks are not known
+const HOLD_GRACE_MS = 700; // keep holding briefly after the pointer leaves a coin
+const UP = "#5fd68a", DOWN = "#e8875b";
+const TRACK_COLORS = ["#ffd166", "#c792ea", "#5ee7ff", "#f78fb3", "#b8e986"];
+
+let ranks = new Map(); // mint -> current rank (1-based) in the selected ordering
+let order = []; // mints laid out on the map, top to bottom
+let snaps = []; // [{ t, r: Map(mint -> rank) }]
+let holdUntil = 0;
+const tracked = new Map(); // mint -> colour
+try { for (const m of JSON.parse(localStorage.getItem("flowmap.tracked") || "[]")) addTrack(m); } catch {}
+
+const holding = () => !paused && (hover !== null || performance.now() < holdUntil);
+
+function recordRanks() {
+  const now = Date.now();
+  if (snaps.length && now - snaps[snaps.length - 1].t < SNAP_MS) return;
+  snaps.push({ t: now, r: new Map(ranks) });
+  while (snaps.length && now - snaps[0].t > HIST_MS) snaps.shift();
+}
+
+// The snapshot ~DELTA_MS ago (or the oldest one, once there are at least 5s of history).
+function refSnap() {
+  if (snaps.length < 2) return null;
+  const target = Date.now() - DELTA_MS;
+  let ref = snaps[0];
+  for (const s of snaps) { if (s.t <= target) ref = s; else break; }
+  return Date.now() - ref.t < 5000 ? null : ref;
+}
+
+// +n = moved up n places, -n = down, "new" = entered the ranking, null = unknown / unchanged
+function rankDelta(mint, ref) {
+  const now = ranks.get(mint);
+  if (!ref || !now) return null;
+  const was = ref.r.get(mint);
+  if (!was) return "new";
+  return was - now || null;
+}
+function deltaText(d) { return d === "new" ? "NEW" : d > 0 ? `▲${d}` : `▼${-d}`; }
+function deltaColor(d) { return d === "new" || d > 0 ? UP : DOWN; }
+
+function addTrack(mint) {
+  if (tracked.has(mint)) return;
+  if (tracked.size >= TRACK_COLORS.length) tracked.delete(tracked.keys().next().value);
+  const used = new Set(tracked.values());
+  tracked.set(mint, TRACK_COLORS.find((c) => !used.has(c)));
+}
+function toggleTrack(mint) {
+  if (tracked.has(mint)) tracked.delete(mint); else addTrack(mint);
+  localStorage.setItem("flowmap.tracked", JSON.stringify([...tracked.keys()]));
+  renderTracked();
+}
+
 // ---------------------------------------------------------------- controls
-function radio(groupId, attr, onPick) {
+function radio(groupId, attr, onPick, resetsRanks) {
   $(groupId).addEventListener("click", (e) => {
     const b = e.target.closest(`button[${attr}]`);
     if (!b) return;
     for (const x of $(groupId).children) x.setAttribute("aria-checked", String(x === b));
     onPick(b.getAttribute(attr));
+    if (resetsRanks) snaps = []; // a different ordering: old ranks don't compare
     relayout();
+    recordRanks();
     renderSide();
   });
 }
-radio("windows", "data-w", (v) => (windowKey = v));
-radio("sort", "data-v", (v) => (sortBy = v));
+radio("windows", "data-w", (v) => (windowKey = v), true);
+radio("sort", "data-v", (v) => (sortBy = v), true);
 radio("topn", "data-v", (v) => (topN = Number(v)));
 radio("scale", "data-v", (v) => (scaleMode = v));
-radio("real", "data-v", (v) => (realMode = v === "real"));
+radio("real", "data-v", (v) => (realMode = v === "real"), true);
 const togglePause = () => {
   paused = !paused;
   $("pause").setAttribute("aria-pressed", String(paused));
@@ -86,6 +149,7 @@ function connect() {
     if (msg.windows && !paused) {
       flows = msg;
       relayout();
+      recordRanks();
       renderSide();
     }
     if (!paused) spawnAll(msg.trades || []);
@@ -113,7 +177,17 @@ function relayout() {
   const W = wrap.clientWidth;
   if (!W) return;
   const w = curWin();
-  const rows = w ? [...w.rows].sort((a, b) => sortKey[sortBy](b) - sortKey[sortBy](a) || b.in + b.out - (a.in + a.out)).slice(0, topN) : [];
+  const all = w ? [...w.rows].sort((a, b) => sortKey[sortBy](b) - sortKey[sortBy](a) || b.in + b.out - (a.in + a.out)) : [];
+  ranks = new Map(all.slice(0, MAX_RANK).map((r, i) => [r.mint, i + 1]));
+  let rows;
+  if (holding() && order.length) {
+    // keep every coin where it is; only the numbers update
+    const byMint = new Map(all.map((r) => [r.mint, r]));
+    rows = order.map((m) => byMint.get(m) || nodes.get(m)?.row).filter(Boolean);
+  } else {
+    rows = all.slice(0, topN);
+  }
+  order = rows.map((r) => r.mint);
   const N = rows.length;
   const slot = topN <= 15 ? 42 : topN <= 25 ? 34 : 28;
   const padT = 58, padB = 24;
@@ -121,7 +195,7 @@ function relayout() {
   const H = padT + Math.max(N, minSlots) * slot + padB;
   resizeCanvas(W, H);
 
-  const nodeW = Math.round(Math.min(230, Math.max(150, W * 0.17)));
+  const nodeW = Math.round(Math.min(260, Math.max(180, W * 0.2)));
   const colTop = padT + ((Math.max(N, minSlots) - N) * slot) / 2;
   const colH = N * slot;
   L = {
@@ -263,6 +337,14 @@ function draw(now) {
   ctx.fillText(`${fmtSol(L.shownIn)} SOL to these coins`, L.hubInX - HUB_W / 2, 40);
   ctx.textAlign = "right";
   ctx.fillText(`${fmtSol(L.shownOut)} SOL out of them`, L.hubOutX + HUB_W / 2, 40);
+  ctx.textAlign = "center";
+  if (holding()) {
+    ctx.fillStyle = "#fbb315";
+    ctx.fillText("order held while the pointer is on a coin", L.W / 2, 40);
+  } else {
+    ctx.fillStyle = "#6b7180";
+    ctx.fillText(`#rank · ▲▼ places moved in ${DELTA_MS / 1000}s · click to track`, L.W / 2, 40);
+  }
 
   if (nodes.size === 0) {
     ctx.textAlign = "center";
@@ -309,7 +391,8 @@ function draw(now) {
   ctx.globalCompositeOperation = "source-over";
 
   // coin nodes
-  for (const s of nodes.values()) drawNode(s, dim(s));
+  const ref = refSnap();
+  for (const s of nodes.values()) drawNode(s, dim(s), ref);
 }
 
 function strokeRiver(path, w, col, core, a, hot) {
@@ -340,16 +423,24 @@ function drawHub(x, top, h, col) {
   ctx.restore();
 }
 
-function drawNode(s, a) {
+function drawNode(s, a, ref) {
+  const tcol = tracked.get(s.mint);
+  if (tcol) a = Math.max(a, 0.7 * s.a); // tracked coins stay readable while another is hovered
   if (a < 0.01 || !s.row) return;
   const r = s.row;
   const x = L.nodeL, w = L.nodeW, h = L.nodeH, y = s.y - h / 2;
   const hot = hover?.mint === s.mint;
   ctx.globalAlpha = a;
+  if (tcol) {
+    ctx.fillStyle = tcol;
+    ctx.globalAlpha = a * 0.16;
+    roundRect(x - 5, y - 4, w + 10, h + 8, 10); ctx.fill();
+    ctx.globalAlpha = a;
+  }
   ctx.fillStyle = "rgba(18,21,28,0.94)";
   roundRect(x, y, w, h, 7); ctx.fill();
-  ctx.strokeStyle = hot ? "#eef0f4" : "#2a2f3c";
-  ctx.lineWidth = 1;
+  ctx.strokeStyle = tcol || (hot ? "#eef0f4" : "#2a2f3c");
+  ctx.lineWidth = tcol ? 2 : 1;
   ctx.stroke();
 
   // buy/sell share strip along the bottom edge
@@ -360,7 +451,17 @@ function drawNode(s, a) {
 
   const cy = y + (h - 3) / 2;
   const ir = Math.min(10, (h - 8) / 2);
-  drawIcon(s.mint, x + 8 + ir, cy, ir);
+  ctx.textBaseline = "middle";
+
+  // rank, left edge
+  const rank = ranks.get(s.mint);
+  ctx.font = "600 11px ui-sans-serif, system-ui, sans-serif";
+  ctx.textAlign = "right";
+  ctx.fillStyle = tcol || "#8d93a1";
+  const rankW = ctx.measureText("00").width;
+  ctx.fillText(rank ? String(rank) : "–", x + 7 + rankW, cy);
+  const ix = x + 7 + rankW + 6;
+  drawIcon(s.mint, ix + ir, cy, ir);
 
   const net = r.in - r.out;
   ctx.font = "600 12px ui-sans-serif, system-ui, sans-serif";
@@ -369,12 +470,23 @@ function drawNode(s, a) {
   const netTxt = `${net >= 0 ? "+" : "−"}${fmtSol(Math.abs(net))}`;
   ctx.fillStyle = net >= 0 ? rgba(BUY, 1) : rgba(SELL, 1);
   ctx.fillText(netTxt, x + w - 8, cy);
-  const netW = ctx.measureText(netTxt).width;
+  let rightW = ctx.measureText(netTxt).width;
+
+  // places moved since ~DELTA_MS ago, just left of the net
+  const d = rankDelta(s.mint, ref);
+  if (d !== null) {
+    ctx.font = "600 10.5px ui-sans-serif, system-ui, sans-serif";
+    ctx.fillStyle = deltaColor(d);
+    const dt = deltaText(d);
+    ctx.fillText(dt, x + w - 8 - rightW - 6, cy);
+    rightW += 6 + ctx.measureText(dt).width;
+    ctx.font = "600 12px ui-sans-serif, system-ui, sans-serif";
+  }
 
   ctx.textAlign = "left";
   ctx.fillStyle = "#eef0f4";
-  const tx = x + 14 + ir * 2;
-  ctx.fillText(fit(s.label || name(s.mint), x + w - 14 - netW - tx), tx, cy);
+  const tx = ix + ir * 2 + 6;
+  ctx.fillText(fit(s.label || name(s.mint), x + w - 14 - rightW - tx), tx, cy);
   ctx.textBaseline = "alphabetic";
   ctx.globalAlpha = 1;
 }
@@ -441,17 +553,33 @@ function hitTest(e) {
   return null;
 }
 
+// Leaving a coin starts a short grace period, then the held order is released.
+let releaseTimer = 0;
+function setHover(h) {
+  const was = hover;
+  hover = h;
+  if (was && !h) {
+    holdUntil = performance.now() + HOLD_GRACE_MS;
+    clearTimeout(releaseTimer);
+    releaseTimer = setTimeout(() => { if (!holding()) relayout(); }, HOLD_GRACE_MS + 20);
+  }
+}
 cv.addEventListener("mousemove", (e) => {
-  hover = hitTest(e);
+  setHover(hitTest(e));
   cv.classList.toggle("hot", !!hover);
   if (!hover) return hideTip();
   showTip(e, tipHtml(nodes.get(hover.mint)?.row, hover.part));
 });
-cv.addEventListener("mouseleave", () => { hover = null; hideTip(); });
+cv.addEventListener("mouseleave", () => { setHover(null); hideTip(); });
 cv.addEventListener("click", (e) => {
   const h = hitTest(e);
   if (!h) return;
-  window.open(tokenUrl(h.mint), "_blank"); // new tab: the map keeps running
+  if (e.metaKey || e.ctrlKey || e.shiftKey) window.open(tokenUrl(h.mint), "_blank"); // new tab: the map keeps running
+  else toggleTrack(h.mint);
+});
+cv.addEventListener("auxclick", (e) => {
+  const h = e.button === 1 && hitTest(e);
+  if (h) window.open(tokenUrl(h.mint), "_blank");
 });
 
 function tipHtml(r, part) {
@@ -461,17 +589,27 @@ function tipHtml(r, part) {
   const share = r.in + r.out ? Math.round((r.in / (r.in + r.out)) * 100) : 0;
   const head = part === "in" ? `<div class="k">SOL flowing <b style="color:var(--buy)">into</b> this coin (buys)</div>`
     : part === "out" ? `<div class="k">SOL flowing <b style="color:var(--sell)">out of</b> this coin (sells)</div>` : "";
+  const rank = ranks.get(r.mint);
+  const ref = refSnap();
+  const was = ref?.r.get(r.mint);
+  const d = rankDelta(r.mint, ref);
+  const ago = ref ? Math.round((Date.now() - ref.t) / 1000) : 0;
+  const rankLine = rank
+    ? `<div class="line"><span class="k">Rank · ${esc(sortLabel())}</span><span><b>#${rank}</b>${d !== null ? ` <b style="color:${deltaColor(d)}">${deltaText(d)}</b>` : ""}${ref ? ` · ${was ? `was #${was}` : `not in top ${MAX_RANK}`} ${ago}s ago` : ""}</span></div>`
+    : "";
   return `${head}
     <div><b>${esc(m?.symbol || name(r.mint))}</b> ${esc(m?.name || "")}</div>
     <div class="mono k" style="margin-bottom:6px">${r.mint}</div>
+    ${rankLine}
     <div class="line"><span class="k"><i class="sw buy"></i> SOL in</span><span><b>${fmtSol(r.in)}</b> · ${fmtInt(r.buys)} buys</span></div>
     <div class="line"><span class="k"><i class="sw sell"></i> SOL out</span><span><b>${fmtSol(r.out)}</b> · ${fmtInt(r.sells)} sells</span></div>
     <div class="line"><span class="k">Net flow</span><b style="color:${net >= 0 ? "var(--buy)" : "var(--sell)"}">${net >= 0 ? "+" : "−"}${fmtSol(Math.abs(net))} SOL</b></div>
     <div class="line"><span class="k">Buy share of SOL</span><span>${share}%</span></div>
     ${r.rawIn != null ? `<div class="line"><span class="k">Real share</span><span>${r.rawIn + r.rawOut > 0 ? Math.round(((r.in + r.out) / (r.rawIn + r.rawOut)) * 100) : 0}% of ${fmtSol(r.rawIn + r.rawOut)} SOL</span></div>` : ""}
     <div class="line"><span class="k">Venue</span><span>${r.venue === "pumpswap" ? "PumpSwap" : "pump.fun"}</span></div>
-    <div class="k" style="margin-top:6px">Window: ${winLabel(windowKey)} · click for the coin's page</div>`;
+    <div class="k" style="margin-top:6px">Window: ${winLabel(windowKey)} · click to ${tracked.has(r.mint) ? "stop tracking" : "track"} · ⌘/Ctrl-click opens the coin's page</div>`;
 }
+function sortLabel() { return { gross: "most flow", netin: "net inflow", netout: "net outflow" }[sortBy]; }
 
 function showTip(e, html) {
   tip.innerHTML = html;
@@ -506,9 +644,94 @@ function renderSide() {
   const byNet = [...w.rows].map((r) => ({ ...r, net: r.in - r.out }));
   fillList($("mIn"), byNet.filter((r) => r.net > 0).sort((a, b) => b.net - a.net).slice(0, 5), "No coin with net inflow yet");
   fillList($("mOut"), byNet.filter((r) => r.net < 0).sort((a, b) => a.net - b.net).slice(0, 5), "No coin with net outflow yet");
+  renderTracked();
+}
+
+// ---------------------------------------------------------------- tracked coins panel
+// Cards are created once per coin and updated in place, so their buttons never move under the pointer.
+const tlist = $("tlist");
+const cards = new Map(); // mint -> element
+tlist.addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-untrack]");
+  if (b) toggleTrack(b.dataset.untrack);
+});
+// The panel sits above the map: when it grows or shrinks, scroll by the same amount so the map stays put.
+let panelH = 0;
+new ResizeObserver(([e]) => {
+  const h = e.target.offsetHeight;
+  if (panelH && h !== panelH) scrollBy(0, h - panelH);
+  panelH = h;
+}).observe(document.querySelector(".tracked"));
+
+function renderTracked() {
+  $("tEmpty").hidden = tracked.size > 0;
+  for (const [mint, el] of cards) if (!tracked.has(mint)) { el.remove(); cards.delete(mint); }
+  const w = curWin();
+  const byMint = new Map((w?.rows || []).map((r) => [r.mint, r]));
+  const ref = refSnap();
+  for (const [mint, col] of tracked) {
+    let el = cards.get(mint);
+    if (!el) {
+      el = document.createElement("div");
+      el.className = "tcard";
+      el.innerHTML = `<i class="tdot"></i><a class="tname" target="_blank"></a><span class="trank"></span><span class="tdelta"></span>
+        <span class="tnet"></span><span class="tspark"></span><span class="tnote"></span>
+        <a class="tbtn" target="_blank" title="Open the coin's page">open ↗</a><button class="tbtn" title="Stop tracking">✕</button>`;
+      tlist.appendChild(el);
+      cards.set(mint, el);
+    }
+    el.style.setProperty("--tc", col);
+    const q = (c) => el.querySelector(c);
+    const nm = q(".tname");
+    nm.textContent = name(mint);
+    nm.title = metaCache[mint]?.name || mint;
+    nm.href = q("a.tbtn").href = tokenUrl(mint);
+    q("button.tbtn").dataset.untrack = mint;
+
+    const rank = ranks.get(mint);
+    q(".trank").textContent = rank ? `#${rank}` : `>${MAX_RANK}`;
+    const d = rankDelta(mint, ref);
+    const td = q(".tdelta");
+    td.textContent = d === null ? "" : deltaText(d);
+    td.style.color = d === null ? "" : deltaColor(d);
+
+    const r = byMint.get(mint);
+    const tn = q(".tnet");
+    if (r) {
+      const net = r.in - r.out;
+      tn.textContent = `${net >= 0 ? "+" : "−"}${fmtSol(Math.abs(net))} SOL`;
+      tn.className = `tnet ${net >= 0 ? "pos" : "neg"}`;
+    } else { tn.textContent = "no flow"; tn.className = "tnet"; }
+
+    q(".tspark").innerHTML = sparkSvg(mint, col);
+    q(".tnote").textContent = !rank ? `not in top ${MAX_RANK}` : order.includes(mint) ? "" : "off map";
+  }
+}
+
+// Rank over the kept history: rank 1 at the top, gaps where the coin was out of the ranking.
+function sparkSvg(mint, col) {
+  const W = 160, H = 26, now = Date.now();
+  const pts = snaps.map((s) => [s.t, s.r.get(mint)]);
+  const seen = pts.filter((p) => p[1]).map((p) => p[1]);
+  if (!seen.length) return `<svg width="${W}" height="${H}"></svg>`;
+  const lo = 1, hi = Math.max(5, ...seen);
+  const x = (t) => W - ((now - t) / HIST_MS) * W;
+  const y = (rk) => 3 + ((rk - lo) / (hi - lo)) * (H - 6);
+  let d = "", pen = false;
+  for (const [t, rk] of pts) {
+    if (!rk) { pen = false; continue; }
+    d += `${pen ? "L" : "M"}${x(t).toFixed(1)},${y(rk).toFixed(1)}`;
+    pen = true;
+  }
+  const last = pts[pts.length - 1];
+  const dot = last?.[1] ? `<circle cx="${x(last[0]).toFixed(1)}" cy="${y(last[1]).toFixed(1)}" r="2.5" fill="${col}"/>` : "";
+  return `<svg width="${W}" height="${H}" aria-label="rank history"><title>rank over the last ${Math.round((now - snaps[0].t) / 60000) || "<1"} min · best #${Math.min(...seen)}, worst #${Math.max(...seen)}</title>
+    <line x1="0" x2="${W}" y1="${y(1)}" y2="${y(1)}" stroke="#232733"/>
+    <path d="${d}" fill="none" stroke="${col}" stroke-width="1.6" stroke-linejoin="round"/>${dot}</svg>`;
 }
 
 function fillList(ol, rows, emptyText) {
+  if (ol.matches(":hover")) return; // hold the list still while the pointer is on it
   if (!rows.length) { ol.innerHTML = `<li class="none">${emptyText}</li>`; return; }
   const seen = {};
   for (const r of curWin().rows) seen[name(r.mint)] = (seen[name(r.mint)] || 0) + 1;
