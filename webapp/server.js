@@ -652,6 +652,8 @@ setInterval(() => {
     const msg = { now: Date.now(), trades: fresh.map(compact), solUsd: gmgnState.solUsd };
     if ((w.tick = (w.tick || 0) + 1) % 8 === 0) msg.botWallets = botWalletsFor(mint); // every 2s
     if (w.tick % 4 === 0) msg.market = marketFor(mint); // every 1s
+    const lastW = walletSeries.at(-1);
+    if (lastW && lastW.t !== w.walletsSentT) { msg.wallets = { point: lastW, rank: walletRankFor(mint) }; w.walletsSentT = lastW.t; }
     if (w.newHolders?.length) { msg.holders = w.newHolders; w.newHolders = []; }
     if (meta.get(mint) && !w.metaSent) { msg.meta = meta.get(mint); w.metaSent = true; }
     const payload = `data: ${JSON.stringify(msg)}\n\n`;
@@ -778,6 +780,109 @@ function gmgnHolders(mint) {
     });
   holdersCache.set(mint, { ...hit, pending });
   return pending;
+}
+
+// ---------------------------------------------------------------- active wallets (market vs coin)
+// Every 10s: unique wallets with real (non-bot) trades across every pump.fun / PumpSwap coin in
+// the last 1 and 5 minutes, and per coin in the last 5 minutes (for its rank). Kept for
+// HISTORY_MIN, so a token page can chart its holders against the whole market's active wallets.
+const WALLETS_EVERY_MS = 10_000;
+const walletSeries = []; // [{t, m1, m5, coins, cov}]
+let coinWalletRank = { counts: new Map(), sorted: [] }; // per coin: real wallets in the last 5 min
+setInterval(() => {
+  const now = Date.now(), t1 = now - 60_000, t5 = now - 300_000;
+  const m1 = new Set(), m5 = new Set(), counts = new Map();
+  for (const [mint, h] of hist) {
+    let users = null;
+    for (let i = h.length - 1; i >= 0 && h[i].t > t5; i--) {
+      const tr = h[i];
+      if (!realOf(tr).ru) continue;
+      m5.add(tr.user);
+      if (tr.t > t1) m1.add(tr.user);
+      (users ||= new Set()).add(tr.user);
+    }
+    if (users) counts.set(mint, users.size);
+  }
+  coinWalletRank = { counts, sorted: [...counts.values()].sort((a, b) => a - b) };
+  walletSeries.push({ t: now, m1: m1.size, m5: m5.size, coins: counts.size, cov: Math.min(300, Math.floor((now - stats.since) / 1000)) });
+  while (walletSeries.length && walletSeries[0].t < now - HIST_MS) walletSeries.shift();
+}, WALLETS_EVERY_MS);
+function walletRankFor(mint) {
+  const { counts, sorted } = coinWalletRank;
+  const n = counts.get(mint) || 0;
+  let lo = 0, hi = sorted.length; // coins with more wallets than this one
+  while (lo < hi) { const m = (lo + hi) >> 1; if (sorted[m] <= n) lo = m + 1; else hi = m; }
+  return { n, rank: n ? sorted.length - lo + 1 : null, of: sorted.length };
+}
+
+// ---------------------------------------------------------------- wallet audit
+// GMGN 7-day stats per wallet (/v1/user/wallet_stats, 3 points each, no batch form), fetched
+// one at a time only while the GMGN queue is idle, so holder counts and charts go first.
+// A token page posts the wallets it wants in priority order (biggest holders and buyers first).
+// Results are cached for 30 minutes and shared by every page.
+const AUDIT = { ttlMs: 30 * 60_000, failTtlMs: 5 * 60_000, wantMs: 60_000, maxWallets: 300 };
+const walletCache = new Map(); // address -> {at, s} or {at, err}
+const auditWant = new Map(); // address -> {pri, at}: requested by an open page
+let auditBusy = false;
+const num = (v) => (v == null || v === "" ? null : Number(v));
+function slimWalletStats(d) {
+  const p = d?.pnl_stat || {}, c = d?.common || {};
+  return {
+    bal: num(d?.native_balance), // SOL
+    rp: num(d?.realized_profit), // USD, 7d
+    rpPnl: num(d?.realized_profit_pnl), // realized profit / cost, 7d
+    buys: d?.buy ?? null, sells: d?.sell ?? null,
+    tokens: p.token_num ?? null, win: num(p.winrate),
+    gt5x: p.pnl_gt_5x_num ?? 0, x2to5: p.pnl_2x_5x_num ?? 0, lose50: p.pnl_lt_nd5_num ?? 0,
+    hold: num(p.avg_holding_period), // seconds
+    last: (d?.last_timestamp || 0) * 1000,
+    tags: c.tags || [],
+    name: c.twitter_username || c.name || c.nick_name || "",
+    fans: c.twitter_fans_num || c.followers_count || 0,
+    created: (c.created_at || 0) * 1000,
+    fundAt: (c.fund_from_ts || 0) * 1000, fundFrom: c.fund_from || "", fundAmt: num(c.fund_amount),
+    created_tokens: c.created_token_count || 0,
+  };
+}
+setInterval(() => {
+  if (auditBusy || !auditWant.size) return;
+  const now = Date.now();
+  if (now < gmgnState.pausedUntil || gmgnState.next > now) return; // GMGN busy
+  let pick = null;
+  for (const [a, w] of auditWant) {
+    if (now - w.at > AUDIT.wantMs) { auditWant.delete(a); continue; }
+    const c = walletCache.get(a);
+    if (c && now - c.at < (c.err ? AUDIT.failTtlMs : AUDIT.ttlMs)) continue;
+    if (!pick || w.pri < pick.pri) pick = { a, pri: w.pri };
+  }
+  if (!pick) return;
+  auditBusy = true;
+  gmgn("/v1/user/wallet_stats", { chain: "sol", wallet_address: pick.a, period: "7d" }, 3)
+    .then((d) => walletCache.set(pick.a, { at: Date.now(), s: slimWalletStats(d) }))
+    .catch((e) => walletCache.set(pick.a, { at: Date.now(), err: e.message }))
+    .finally(() => {
+      auditBusy = false;
+      if (walletCache.size > 20_000) walletCache.delete(walletCache.keys().next().value);
+    });
+}, 200);
+
+// our own view of each wallet across every coin in the last HISTORY_MIN minutes (rebuilt at
+// most every 15s, only while a page is auditing): coins traded, trades, and the HF-bot flag
+let walletActivity = { at: 0, map: new Map() };
+function activityOf(a) {
+  const now = Date.now();
+  if (now - walletActivity.at > 15_000) {
+    const map = new Map();
+    for (const [mint, h] of hist) for (const tr of h) {
+      let x = map.get(tr.user);
+      if (!x) map.set(tr.user, (x = { coins: new Set(), n: 0, bot: 0 }));
+      x.coins.add(mint); x.n++;
+      if (tr.cls && !tr.ru && tr.bot) x.bot++;
+    }
+    walletActivity = { at: now, map };
+  }
+  const x = walletActivity.map.get(a);
+  return { coins: x?.coins.size || 0, n: x?.n || 0, botShare: x?.n ? x.bot / x.n : 0, hf: botWallets.has(a) };
 }
 
 // ---------------------------------------------------------------- dump risk on the board
@@ -1186,11 +1291,35 @@ http
         solUsd: gmgnState.solUsd,
         botWallets: botWalletsFor(mint),
         market: marketFor(mint),
+        wallets: { series: walletSeries, rank: walletRankFor(mint) },
       };
       res.write(`event: init\ndata: ${JSON.stringify(init)}\n\n`);
       w.clients.add(res);
       w.lastViewer = Date.now();
       req.on("close", () => { w.clients.delete(res); w.lastViewer = Date.now(); });
+      return;
+    }
+    if (url.pathname === "/api/wallet-audit" && req.method === "POST") {
+      let body = "";
+      req.on("data", (c) => { body += c; if (body.length > 100_000) req.destroy(); });
+      req.on("end", () => {
+        let list = [];
+        try { list = JSON.parse(body).wallets || []; } catch {}
+        list = list.filter((a) => typeof a === "string" && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(a)).slice(0, AUDIT.maxWallets);
+        const now = Date.now();
+        const out = {};
+        let pending = 0;
+        list.forEach((a, i) => {
+          const w = auditWant.get(a);
+          auditWant.set(a, { pri: Math.min(i, w && now - w.at < AUDIT.wantMs ? w.pri : Infinity), at: now });
+          const c = walletCache.get(a);
+          const fresh = c && now - c.at < (c.err ? AUDIT.failTtlMs : AUDIT.ttlMs);
+          if (!fresh) pending++;
+          out[a] = { s: c?.s || null, err: c?.err || null, at: c?.at || 0, act: activityOf(a) };
+        });
+        res.writeHead(200, { "content-type": "application/json", "cache-control": "no-cache" });
+        res.end(JSON.stringify({ wallets: out, pending, queued: auditWant.size, paused: now < gmgnState.pausedUntil }));
+      });
       return;
     }
     if (url.pathname === "/api/inflow-stats") {
