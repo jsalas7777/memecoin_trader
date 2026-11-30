@@ -133,6 +133,56 @@ giving out compared with **every coin trading right now**, for the last 10s, 1m,
   `marketFor` in `server.js`), with the same real-flow labels as every other coin, and sent over
   `/token-stream` as `market`.
 
+## Holders vs market wallets (token page)
+
+How big the coin's holder base and its active crowd are next to everyone trading right now.
+
+- **Active wallets on the market:** every 10s the server counts unique wallets with real
+  (non-bot) trades in any pump.fun / PumpSwap coin in the last 5 minutes (and 1 minute), and
+  keeps 30 minutes of history. It runs whether or not a page is open, so the chart has history
+  when you open a coin. The first 5 minutes after a start are marked "filling".
+- **Top chart:** the coin's holders (GMGN, sampled every 10s while the page is open) and the
+  market's active wallets on one axis, since both count wallets.
+- **Bottom chart:** wallets with real trades in this coin in the last 5 minutes (bars), and that
+  number as a share of the market's active wallets (line). A rising line means the coin is pulling
+  in a bigger slice of everyone trading.
+- **Stats:** holders, the market's active wallets, holders ÷ market active, active in this coin
+  with its rank among all coins, and its share of the market vs 5 minutes ago. Hover the chart for
+  any moment's numbers.
+
+## Wallet quality (token page)
+
+An audit of the top 100 holders and every wallet that traded the coin (real flow) in the last
+15 minutes.
+
+- **Data:** GMGN's 7-day wallet stats (`/v1/user/wallet_stats`: realized profit, win rate, tokens
+  traded, 2x+ wins, −50% losses, average hold, SOL balance, GMGN tags, when and from where the
+  wallet was funded), the holder tags GMGN gives each wallet on this coin, and our own real-flow
+  labels. GMGN has no batch form of these stats (the batch P&L route's cost fields are
+  inconsistent), so the server fetches one wallet at a time (3 points), **only while the GMGN
+  queue is idle**, biggest holders and buyers first, and caches each wallet for 30 minutes for
+  every page. Expect about one wallet every 1.4s, so 100+ wallets take 2–4 minutes on a new coin.
+- **Class** (first match wins):
+
+  | class | rule |
+  |---|---|
+  | Bot | our HF-bot flag, mostly wash / sandwich / bundle / dust / round-trip trades here, a GMGN `*bot*` tag, 2,000+ trades in 7 days, or 300+ tokens in 7 days held under 2 min on average |
+  | Insider | GMGN tags it dev team, creator, bundler, sniper, rat trader or insider on this coin |
+  | Smart | GMGN smart money / KOL / renowned tag, or 45%+ win rate and $1K+ realized over 10+ tokens in 7 days |
+  | Fresh / no record | GMGN fresh wallet, funded in the last 3 days, or 2 or fewer tokens in 7 days |
+  | Profitable / Losing | realized profit / loss over 7 days |
+
+- **Score 0–100:** 50, + 60 × (win rate − 30%), + 20 × realized profit ratio (capped at ±1),
+  + up to 10 for the share of tokens closed at 2x+, − up to 10 for the share closed at −50% or
+  worse. Capped at 10 for bots, 30 for insiders and 45 for fresh wallets. A GMGN smart / KOL tag
+  lifts it to at least 75. 65+ = strong, 45–65 = mixed, under 45 = weak.
+- **Summaries:** top holders weighted by share of supply, and "buying now" weighted by the real
+  SOL each wallet bought in the last 5 minutes: average score and the split by class.
+- **Table:** filter by holders / bought in 15m / class, sort by size here, score or recent buys.
+  Hover for the full record and the reasons, click to open the wallet on GMGN.
+- API: `POST /api/wallet-audit {wallets:[...]}` (up to 300, priority order) returns what is cached
+  and queues the rest.
+
 ## Inflow quality (token page)
 
 A panel under the KPIs that answers "is real money coming in, and in a way that has led to a

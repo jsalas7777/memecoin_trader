@@ -154,6 +154,56 @@
         <div class="dr-legend" id="drLegend"></div>
       </div>
     </section>
+    <section class="wc" aria-label="Holders vs market wallets">
+      <div class="wmap-head">
+        <div>
+          <h2>Holders vs market wallets</h2>
+          <div class="muted small">This coin's holders and active wallets next to every wallet trading pump.fun / PumpSwap right now. Active = real (non-bot) trades in the last 5 minutes.</div>
+        </div>
+        <div class="wc-key small muted"><span><i style="background:#c8a2ff"></i>holders</span><span><i style="background:rgba(141,147,161,0.6)"></i>active on the market</span><span><i style="background:#7ee0a1"></i>active in this coin</span><span><i style="background:#eef0f4;height:2px"></i>share of market</span></div>
+      </div>
+      <div class="wc-stats" id="wcStats"></div>
+      <div class="wc-cv"><canvas id="wcChart" role="img" aria-label="Holders and active wallets of this coin against active wallets on the whole market, last 30 minutes"></canvas></div>
+    </section>
+    <section class="wq" aria-label="Wallet quality">
+      <div class="wmap-head">
+        <div>
+          <h2>Wallet quality</h2>
+          <div class="muted small">An audit of the top 100 holders and every wallet that traded this coin (real flow) in the last 15 minutes: who they are and how they trade, from GMGN's 7-day stats, GMGN tags and our bot detection.</div>
+        </div>
+        <div class="muted small" id="wqProg"></div>
+      </div>
+      <div class="wq-sums" id="wqSums"></div>
+      <div class="wq-ctl">
+        <div class="seg" role="radiogroup" aria-label="Which wallets" id="wqFilter">
+          <button role="radio" data-v="all" aria-checked="true">All</button>
+          <button role="radio" data-v="holders" aria-checked="false">Holders</button>
+          <button role="radio" data-v="buyers" aria-checked="false">Bought in 15m</button>
+        </div>
+        <div class="wq-chips" id="wqClassFilter"></div>
+        <div class="seg" role="radiogroup" aria-label="Sort" id="wqSort">
+          <button role="radio" data-v="here" aria-checked="true">Biggest here</button>
+          <button role="radio" data-v="score" aria-checked="false">Score</button>
+          <button role="radio" data-v="buys" aria-checked="false">Bought 15m</button>
+        </div>
+      </div>
+      <div class="wq-table">
+        <table>
+          <thead><tr>
+            <th>Wallet</th><th>Class</th><th class="num">Score</th><th>Here</th>
+            <th class="num" title="Realized profit, last 7 days (USD)">PnL 7d</th>
+            <th class="num" title="Share of tokens traded at a profit, last 7 days">Win 7d</th>
+            <th class="num" title="Tokens traded, last 7 days">Tokens</th>
+            <th class="num" title="Tokens closed at 2x or more / at −50% or worse, last 7 days">2x+ / −50%</th>
+            <th class="num" title="Average holding time">Hold</th>
+            <th class="num" title="SOL balance">SOL</th>
+            <th class="num" title="When the wallet was first funded">Funded</th>
+            <th>Why</th>
+          </tr></thead>
+          <tbody id="wqBody"></tbody>
+        </table>
+      </div>
+    </section>
     <section class="wmap" aria-label="Wallet flow map">
       <div class="wmap-head">
         <div>
@@ -188,6 +238,8 @@
   <script src="/token.js"></script>
   <script src="/inflowpanel.js"></script>
   <script src="/marketflow.js"></script>
+  <script src="/walletcount.js"></script>
+  <script src="/walletaudit.js"></script>
   <script src="/walletmap.js"></script>
   <script src="/dumprisk.js"></script>
 </body>

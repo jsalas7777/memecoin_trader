@@ -72,54 +72,55 @@
     ctx.clearRect(0, 0, W, H);
     const FONT = "11px ui-sans-serif, system-ui, sans-serif";
     ctx.font = FONT;
-    L = { l: 52, r: W - 58, top: { t: 18, b: 158 }, bot: { t: 186, b: 230 } };
+    L = { l: 52, r: W - 58, top: { t: 18, b: 150 }, bot: { t: 176, b: 230 } };
     if (series.length < 2) { ctx.fillStyle = C.muted; ctx.fillText("Collecting market wallet counts (one point every 10s)…", L.l, 60); return; }
     const now = series.at(-1).t, t0 = Math.max(series[0].t, now - 30 * 60_000);
     L.t0 = t0; L.t1 = now;
     const X = (t) => L.l + ((t - t0) / Math.max(1, now - t0)) * (L.r - L.l);
     const pts = series.map((p, k) => ({ ...p, a: act[k], h: holdersAt(p.t) })).filter((p) => p.t >= t0);
-    const mMax = Math.max(1, ...pts.map((p) => p.m5)) * 1.1;
-    const cMax = Math.max(5, ...pts.map((p) => Math.max(p.a || 0, p.h || 0))) * 1.1;
-    const P = L.top, Yr = (v) => P.b - (v / mMax) * (P.b - P.t), Yl = (v) => P.b - (v / cMax) * (P.b - P.t);
-    // grid + axes
-    ctx.strokeStyle = C.grid; ctx.lineWidth = 1;
-    ctx.textBaseline = "middle";
+    // top pane: holders and the market's active wallets are both wallet counts: one axis
+    const P = L.top;
+    const yMax = Math.max(10, ...pts.map((p) => Math.max(p.m5, p.h || 0)), ...holders.filter((h) => h.t >= t0).map((h) => h.n)) * 1.1;
+    const Y = (v) => P.b - (v / yMax) * (P.b - P.t);
+    ctx.strokeStyle = C.grid; ctx.lineWidth = 1; ctx.textBaseline = "middle"; ctx.fillStyle = C.muted; ctx.textAlign = "right";
     for (let i = 0; i <= 4; i++) {
       const y = P.t + ((P.b - P.t) * i) / 4;
       ctx.beginPath(); ctx.moveTo(L.l, y + 0.5); ctx.lineTo(L.r, y + 0.5); ctx.stroke();
-      ctx.fillStyle = C.holders; ctx.textAlign = "right"; ctx.fillText(fmtInt(Math.round(cMax * (1 - i / 4))), L.l - 6, y);
-      ctx.fillStyle = C.muted; ctx.textAlign = "left"; ctx.fillText(fmtInt(Math.round(mMax * (1 - i / 4))), L.r + 6, y);
+      ctx.fillText(fmtInt(Math.round(yMax * (1 - i / 4))), L.l - 6, y);
     }
-    ctx.textBaseline = "alphabetic";
-    ctx.fillStyle = C.muted; ctx.textAlign = "left";
-    ctx.fillText("this coin (left axis)", L.l, P.t - 6);
-    ctx.textAlign = "right"; ctx.fillText("market active wallets, 5m (right axis)", L.r, P.t - 6);
-    // market: grey area
+    ctx.textBaseline = "alphabetic"; ctx.textAlign = "left";
+    ctx.fillText("wallets: holders of this coin vs active on the whole market (5m)", L.l, P.t - 6);
     ctx.beginPath(); ctx.moveTo(X(pts[0].t), P.b);
-    for (const p of pts) ctx.lineTo(X(p.t), Yr(p.m5));
+    for (const p of pts) ctx.lineTo(X(p.t), Y(p.m5));
     ctx.lineTo(X(pts.at(-1).t), P.b); ctx.closePath();
     ctx.fillStyle = "rgba(141,147,161,0.16)"; ctx.fill();
-    ctx.beginPath(); pts.forEach((p, i) => (i ? ctx.lineTo(X(p.t), Yr(p.m5)) : ctx.moveTo(X(p.t), Yr(p.m5))));
-    ctx.strokeStyle = "rgba(141,147,161,0.7)"; ctx.lineWidth = 1.5; ctx.stroke();
-    // coin active wallets: green line
-    ctx.beginPath(); pts.forEach((p, i) => (i ? ctx.lineTo(X(p.t), Yl(p.a)) : ctx.moveTo(X(p.t), Yl(p.a))));
-    ctx.strokeStyle = C.real; ctx.lineWidth = 2; ctx.stroke();
-    // holders: purple line where sampled
+    ctx.beginPath(); pts.forEach((p, i) => (i ? ctx.lineTo(X(p.t), Y(p.m5)) : ctx.moveTo(X(p.t), Y(p.m5))));
+    ctx.strokeStyle = "rgba(141,147,161,0.75)"; ctx.lineWidth = 1.5; ctx.stroke();
     ctx.beginPath(); let on = false;
-    for (const h of holders) { if (h.t < t0) continue; const x = X(h.t), y = Yl(h.n); on ? ctx.lineTo(x, y) : ctx.moveTo(x, y); on = true; }
+    for (const h of holders) { if (h.t < t0) continue; const x = X(h.t), y = Y(h.n); on ? ctx.lineTo(x, y) : ctx.moveTo(x, y); on = true; }
     ctx.strokeStyle = C.holders; ctx.lineWidth = 2; ctx.stroke();
-    // share pane
+    const lastP = pts.at(-1), lastH = holders.at(-1);
+    ctx.font = "600 11px ui-sans-serif, system-ui, sans-serif"; ctx.textBaseline = "middle"; ctx.textAlign = "left";
+    ctx.fillStyle = "rgba(141,147,161,0.95)"; ctx.fillText(fmtInt(lastP.m5), L.r + 6, Y(lastP.m5));
+    if (lastH && lastH.t >= t0) { ctx.fillStyle = C.holders; ctx.fillText(fmtInt(lastH.n), L.r + 6, Y(lastH.n) + (Math.abs(Y(lastH.n) - Y(lastP.m5)) < 12 ? 12 : 0)); }
+    ctx.font = FONT; ctx.textBaseline = "alphabetic";
+    // bottom pane: active wallets in this coin (bars, left) and its share of the market (line, right)
     const B = L.bot;
-    const sh = pts.map((p) => ({ t: p.t, a: p.m5 ? (p.a / p.m5) * 100 : 0, h: p.m5 && p.h != null ? (p.h / p.m5) * 100 : null }));
-    const sMax = Math.max(0.01, ...sh.map((s) => s.a)) * 1.15;
-    const Ys = (v) => B.b - (Math.min(v, sMax) / sMax) * (B.b - B.t);
+    const aMax = Math.max(5, ...pts.map((p) => p.a)) * 1.15;
+    const sh = pts.map((p) => (p.m5 ? (p.a / p.m5) * 100 : 0));
+    const sMax = Math.max(0.01, ...sh) * 1.15;
+    const Ya = (v) => B.b - (v / aMax) * (B.b - B.t), Ys = (v) => B.b - (v / sMax) * (B.b - B.t);
     ctx.strokeStyle = C.grid; ctx.beginPath(); ctx.moveTo(L.l, B.b + 0.5); ctx.lineTo(L.r, B.b + 0.5); ctx.moveTo(L.l, B.t + 0.5); ctx.lineTo(L.r, B.t + 0.5); ctx.stroke();
-    ctx.fillStyle = C.muted; ctx.textAlign = "left"; ctx.fillText("share of the market's active wallets", L.l, B.t - 6);
-    ctx.textAlign = "right"; ctx.textBaseline = "middle"; ctx.fillText(pct(sMax), L.l - 6, B.t); ctx.fillText("0%", L.l - 6, B.b);
+    ctx.fillStyle = C.muted; ctx.textAlign = "left"; ctx.fillText("active wallets in this coin (5m, bars) · its share of the market (line)", L.l, B.t - 6);
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "right"; ctx.fillStyle = C.real; ctx.fillText(fmtInt(Math.round(aMax)), L.l - 6, B.t); ctx.fillText("0", L.l - 6, B.b);
+    ctx.textAlign = "left"; ctx.fillStyle = C.text; ctx.fillText(pct(sMax), L.r + 6, B.t); ctx.fillText("0%", L.r + 6, B.b);
     ctx.textBaseline = "alphabetic";
     const bw = Math.max(1, ((L.r - L.l) / Math.max(1, (now - t0) / 10_000)) - 1);
-    ctx.fillStyle = "rgba(126,224,161,0.55)";
-    for (const s of sh) { const y = Ys(s.a); ctx.fillRect(X(s.t) - bw / 2, y, bw, B.b - y); }
+    ctx.fillStyle = "rgba(126,224,161,0.5)";
+    for (const p of pts) { const y = Ya(p.a); ctx.fillRect(X(p.t) - bw / 2, y, bw, B.b - y); }
+    ctx.beginPath(); pts.forEach((p, i) => (i ? ctx.lineTo(X(p.t), Ys(sh[i])) : ctx.moveTo(X(p.t), Ys(sh[i]))));
+    ctx.strokeStyle = C.text; ctx.lineWidth = 1.5; ctx.stroke();
     // time axis
     ctx.fillStyle = C.muted; ctx.textAlign = "center";
     const step = (now - t0) > 15 * 60_000 ? 5 * 60_000 : (now - t0) > 5 * 60_000 ? 2 * 60_000 : 60_000;
