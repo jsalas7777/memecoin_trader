@@ -38,6 +38,22 @@
       <div class="kpi" title="Share of this coin's volume that is genuine demand, not bots (round trips, dust, wash wallets, sandwiches, bundles)"><div class="label">Real flow · last 5m</div><div class="value" id="kReal">–</div><div class="kpi-sub" id="kRealSub"></div></div>
     </section>
 
+    <section class="mf" aria-label="Flow vs market">
+      <div class="mf-top">
+        <div>
+          <h2>Flow vs market <span class="muted small">· real SOL in and out of this coin vs every coin trading right now (bots removed)</span></h2>
+          <div class="mf-verdict drw mid" id="mfHead">Waiting for market data…</div>
+          <div class="mf-sub" id="mfSub"></div>
+        </div>
+        <div class="mf-key small muted">
+          <span><i class="k-in"></i>SOL in</span><span><i class="k-out"></i>SOL out</span>
+          <span><i class="k-typ"></i>typical coin</span><span><i class="k-top"></i>top 10% coin</span>
+          <span><i class="k-me"></i>this coin among all coins (net, ← out · in →)</span>
+        </div>
+      </div>
+      <div class="mf-rows" id="mfRows"></div>
+    </section>
+
     <section class="inf" id="inf" aria-label="Inflow quality">
       <div class="inf-state">
         <div class="inf-label">Inflow quality <span class="muted">· real flow, bots removed</span></div>
@@ -171,6 +187,7 @@
   <script src="/inflow.js"></script>
   <script src="/token.js"></script>
   <script src="/inflowpanel.js"></script>
+  <script src="/marketflow.js"></script>
   <script src="/walletmap.js"></script>
   <script src="/dumprisk.js"></script>
 </body>

@@ -112,6 +112,27 @@ Click a coin anywhere (board ranking, alerts, top coin, flow map) to open its pa
 - Data: `/token-stream?mint=` (SSE), `/api/kline` (GMGN proxy, cached 20s). Set
   `GMGN_API_KEY` for reliable GMGN data. Without it the shared public test key is used.
 
+## Flow vs market (token page)
+
+The first panel under the KPIs: how much real SOL (bots removed) this coin is taking in and
+giving out compared with **every coin trading right now**, for the last 10s, 1m, 5m and 15m.
+
+- **Verdict** (from the last minute): Heavy inflow (net inflow in the top 5% of coins), Above-market
+  inflow (top 20%), In line with the market, Money leaving (bottom 20%) or Heavy outflow (bottom 5%).
+  Under it: SOL in vs out, in-for-every-out, and what the typical coin took in. It says
+  **Accelerating** when the coin ranks 20+ points higher over the last minute than over 15 minutes
+  (5 minutes until the server has run 15), and **Fading** when it ranks 20+ points lower.
+- **One row per window:** SOL in and SOL out with "× typical", where typical is the median coin
+  with real flow in that window. The bars share one log scale (0 to ~500 SOL): white tick = typical
+  coin, yellow tick = top 10% coin. Then net SOL, rank among all coins by net, and a top / bottom %.
+- **Crowd strip:** a histogram of every coin's net flow in that window (outflow left, inflow
+  right, log scale). The white line is the typical coin, the glowing line is this coin.
+- Hover a row for the typical, average and top 10% coin and the ranks by SOL in and by net.
+  A window longer than the server's uptime is marked "filling".
+- Computed on the server once a second, only while a token page is open (`computeMarket` /
+  `marketFor` in `server.js`), with the same real-flow labels as every other coin, and sent over
+  `/token-stream` as `market`.
+
 ## Inflow quality (token page)
 
 A panel under the KPIs that answers "is real money coming in, and in a way that has led to a

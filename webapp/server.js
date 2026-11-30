@@ -528,6 +528,101 @@ setInterval(() => {
   for (const res of flowClients) res.write(payload);
 }, FLOW_TICK_MS);
 
+// ---------------------------------------------------------------- flow vs market (token pages)
+// Once a second (only while a token page is open): real SOL in and out of every coin that had
+// real flow in each window. A token page gets its coin's numbers next to the typical coin
+// (median of the active coins), the top 10%, its rank, and a histogram of every coin's net flow.
+const MKT = {
+  windows: [10, 60, 300, 900], // seconds
+  bins: 49, // histogram of net flow across coins
+  scale: 0.05, // SOL: the histogram axis is sign(v) * log10(1 + |v| / scale)
+  maxX: 4, // ... from -maxX to +maxX (about ±500 SOL)
+  floor: 0.01, // SOL: floor for the typical coin when computing "x typical"
+};
+const mktX = (v) => Math.sign(v) * Math.min(MKT.maxX, Math.log10(1 + Math.abs(v) / MKT.scale));
+let market = null;
+
+function computeMarket(now) {
+  const maxAge = MKT.windows.at(-1) * 1000;
+  const per = new Map(); // mint -> [{in, out} per window]
+  for (const [mint, h] of hist) {
+    let row = null;
+    for (let i = h.length - 1; i >= 0; i--) {
+      const age = now - h[i].t;
+      if (age >= maxAge) break;
+      if (age < 0) continue;
+      const rv = realOf(h[i]).rv;
+      if (!rv) continue;
+      if (!row) per.set(mint, (row = MKT.windows.map(() => ({ in: 0, out: 0 }))));
+      MKT.windows.forEach((w, k) => { if (age < w * 1000) rv > 0 ? (row[k].in += rv) : (row[k].out -= rv); });
+    }
+  }
+  const windows = MKT.windows.map((w, k) => {
+    const ins = [], outs = [], nets = [];
+    for (const row of per.values()) {
+      const x = row[k];
+      if (x.in + x.out <= 1e-9) continue;
+      ins.push(x.in); outs.push(x.out); nets.push(x.in - x.out);
+    }
+    const asc = (a, b) => a - b;
+    ins.sort(asc); outs.sort(asc); nets.sort(asc);
+    const q = (a, f) => (a.length ? a[Math.min(a.length - 1, Math.floor(f * a.length))] : 0);
+    const mean = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0);
+    const hist = new Array(MKT.bins).fill(0);
+    for (const v of nets) hist[Math.min(MKT.bins - 1, Math.floor(((mktX(v) + MKT.maxX) / (2 * MKT.maxX)) * MKT.bins))]++;
+    return {
+      w, n: nets.length, ins, outs, nets, hist,
+      covered: Math.min(w, Math.floor((now - stats.since) / 1000)),
+      stat: {
+        in: { med: q(ins, 0.5), p90: q(ins, 0.9), mean: mean(ins) },
+        out: { med: q(outs, 0.5), p90: q(outs, 0.9), mean: mean(outs) },
+        net: { med: q(nets, 0.5), p10: q(nets, 0.1), p90: q(nets, 0.9), mean: mean(nets) },
+      },
+    };
+  });
+  return { now, per, windows };
+}
+setInterval(() => {
+  for (const w of tokenWatch.values()) if (w.clients.size) { market = computeMarket(Date.now()); return; }
+  market = null;
+}, 1000);
+
+// How one coin's real flow compares with every other coin with real flow, per window.
+function marketFor(mint) {
+  if (!market) return null;
+  const row = market.per.get(mint);
+  // number of values in a sorted array below v, and above v
+  const below = (a, v) => { let lo = 0, hi = a.length; while (lo < hi) { const m = (lo + hi) >> 1; if (a[m] < v) lo = m + 1; else hi = m; } return lo; };
+  const above = (a, v) => { let lo = 0, hi = a.length; while (lo < hi) { const m = (lo + hi) >> 1; if (a[m] <= v) lo = m + 1; else hi = m; } return a.length - lo; };
+  const r = (v) => +v.toFixed(4);
+  return {
+    now: market.now,
+    scale: MKT.scale, maxX: MKT.maxX,
+    windows: market.windows.map((W, k) => {
+      const x = row?.[k] || { in: 0, out: 0 };
+      const active = x.in + x.out > 1e-9;
+      const net = x.in - x.out;
+      const others = Math.max(1, W.n - (active ? 1 : 0));
+      return {
+        w: W.w, n: W.n, covered: W.covered, active,
+        in: r(x.in), out: r(x.out), net: r(net),
+        rankNet: active ? above(W.nets, net) + 1 : null,
+        rankIn: active ? above(W.ins, x.in) + 1 : null,
+        // share of the other active coins this coin beats
+        pctNet: active ? below(W.nets, net) / others : null,
+        pctIn: active ? below(W.ins, x.in) / others : null,
+        pctOut: active ? below(W.outs, x.out) / others : null,
+        xIn: r(x.in / Math.max(MKT.floor, W.stat.in.med)),
+        xOut: r(x.out / Math.max(MKT.floor, W.stat.out.med)),
+        typ: { in: r(W.stat.in.med), out: r(W.stat.out.med), net: r(W.stat.net.med) },
+        top10: { in: r(W.stat.in.p90), out: r(W.stat.out.p90), net: r(W.stat.net.p90) },
+        avg: { in: r(W.stat.in.mean), out: r(W.stat.out.mean), net: r(W.stat.net.mean) },
+        hist: W.hist,
+      };
+    }),
+  };
+}
+
 // ---------------------------------------------------------------- token pages
 
 // Per-coin trade history: drop trades older than HISTORY_MIN.
@@ -556,6 +651,7 @@ setInterval(() => {
     const fresh = w.outbox.splice(0);
     const msg = { now: Date.now(), trades: fresh.map(compact), solUsd: gmgnState.solUsd };
     if ((w.tick = (w.tick || 0) + 1) % 8 === 0) msg.botWallets = botWalletsFor(mint); // every 2s
+    if (w.tick % 4 === 0) msg.market = marketFor(mint); // every 1s
     if (w.newHolders?.length) { msg.holders = w.newHolders; w.newHolders = []; }
     if (meta.get(mint) && !w.metaSent) { msg.meta = meta.get(mint); w.metaSent = true; }
     const payload = `data: ${JSON.stringify(msg)}\n\n`;
@@ -1089,6 +1185,7 @@ http
         meta: meta.get(mint) || null,
         solUsd: gmgnState.solUsd,
         botWallets: botWalletsFor(mint),
+        market: marketFor(mint),
       };
       res.write(`event: init\ndata: ${JSON.stringify(init)}\n\n`);
       w.clients.add(res);

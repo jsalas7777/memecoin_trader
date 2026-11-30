@@ -112,6 +112,7 @@ function connect() {
     addTrades(d.trades);
     holders = d.holders || [];
     setBotWallets(d.botWallets);
+    if (d.market) window.marketFlow?.(d.market);
     connected = true;
     lastMsgAt = Date.now();
     dataDirty = true;
@@ -125,6 +126,7 @@ function connect() {
     if (d.solUsd) solUsd = d.solUsd;
     if (d.holders?.length) { holders.push(...d.holders); dataDirty = true; }
     setBotWallets(d.botWallets);
+    if (d.market) window.marketFlow?.(d.market);
     if (d.trades?.length) { addTrades(d.trades); renderFeed(false, d.trades); window.walletMapTrades?.(d.trades); }
     if (view.live) drawDirty = true;
   };
