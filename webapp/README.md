@@ -112,6 +112,42 @@ Click a coin anywhere (board ranking, alerts, top coin, flow map) to open its pa
 - Data: `/token-stream?mint=` (SSE), `/api/kline` (GMGN proxy, cached 20s). Set
   `GMGN_API_KEY` for reliable GMGN data. Without it the shared public test key is used.
 
+## Inflow quality (token page)
+
+A panel under the KPIs that answers "is real money coming in, and in a way that has led to a
+move or in a way that has marked the top?". It always uses real flow (bots removed), whatever
+the "Real flow only" switch says. The code is `public/inflow.js`, shared with the server's logger.
+
+- **State:** Building, Spike · likely top, Selling, Mixed or Quiet (first match wins, top down):
+
+  | state | rule |
+  |---|---|
+  | Quiet | under 0.3 SOL of real buying and under 0.3 SOL net in the last 60s |
+  | Spike · likely top | real buy SOL in the last 10s is 20×+ its normal pace (average per 10s over the 5 min before) **and** 6+ SOL net in 10s |
+  | Building | net real buying in 4 or 5 of the five 10s windows from 60s to 10s ago |
+  | Selling | net real selling in 4 or 5 of those windows |
+  | Mixed | anything else |
+
+- **Strip:** real net SOL per 10s for the last 5 minutes. The boxed columns are the minute that
+  decides "steady", and the outlined last column is the current 10s. Hover for in / out / trades.
+- **Rows:** steadiness, spike (×normal and net SOL in 10s), breadth (top 5 buyers' share of real
+  buy SOL in 30s: broad under 30%, concentrated over 60%; new = never traded the coin before) and
+  absorption (1+ SOL net real buying in 60s with no price rise: someone is selling into it).
+- **Record:** how the current state did afterwards: share up after 5m, median change at 5m and
+  15m, and how often it fell 30%+ within 15m. Once a state has 50 logged samples this comes from
+  the server's log (below), also split by breadth. Until then Building and Spike show their numbers
+  from the board's alerts (Nov 29–30: Building 60% up after 5m, median +4%; Spike 26% up, median
+  −36%, 78% fell 30%+), which only cover moments when an alert fired.
+
+**Inflow log.** Every 30s (`FLOWLOG_EVERY_S`) the server computes the state of every coin with
+1+ SOL of real buying in the last minute, and 15 minutes later writes it to `data/flowlog.jsonl`
+with the price change after 1 / 5 / 15 min and the best and worst price in between. It starts 5
+minutes after the server does. Expect ~70 coins per pass on a busy day (~200k lines, roughly
+100 MB a day). `/api/inflow-stats` serves the record per state, and
+`node scripts/inflow-report.js` breaks it down by state, breadth and each signal, with a
+first-half / second-half split to catch signals that only worked by luck. Use it to re-tune
+`Inflow.RULES`.
+
 ## Dump risk (token page)
 
 Below the chart, three panels show who holds the coin, where they bought it, and what the

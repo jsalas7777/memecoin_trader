@@ -12,9 +12,12 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import readline from "node:readline";
 import "./public/realflow.js"; // defines globalThis.RealFlow (shared with the token page)
+import "./public/inflow.js"; // defines globalThis.Inflow (shared with the token page)
 
 const RF = globalThis.RealFlow;
+const IF = globalThis.Inflow;
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 loadDotEnv(path.join(ROOT, ".env"));
@@ -929,6 +932,104 @@ setInterval(() => {
   if (changed.length) pushAlerts(changed);
 }, 5000);
 
+// ---------------------------------------------------------------- inflow log
+// Every FLOWLOG.everyMs, each coin with real buying computes its inflow state (inflow.js, the
+// same code as the token page's "Inflow quality" panel). 15 minutes later the sample is written
+// to data/flowlog.jsonl with the price change after 1 / 5 / 15 min and the best and worst price
+// in between. Unlike alerts, this covers every active moment, not only the ones a rule picked,
+// so the panel's states can be judged fairly. The token page shows each state's record.
+const FLOWLOG = {
+  everyMs: Number(process.env.FLOWLOG_EVERY_S || 30) * 1000,
+  minIn60: 1, // real buy SOL in the last 60s for a coin to be logged
+  warmupMs: 5 * 60_000, // coins need 5 minutes of history for their "normal" inflow
+  keepPerKey: 20_000, // outcomes kept in memory per state, for medians
+};
+const FLOWLOG_FILE = path.join(ROOT, "data", "flowlog.jsonl");
+const flowPending = []; // samples waiting for their 15 minutes
+const inflowAgg = new Map(); // "building" or "building|broad" -> {r5:[], r15:[], peak:[], trough:[]}
+let flowLogged = 0;
+
+function addInflowOutcome(s) {
+  if (s.ret?.[5] == null) return;
+  for (const key of [s.st, `${s.st}|${s.br || "none"}`]) {
+    let a = inflowAgg.get(key);
+    if (!a) inflowAgg.set(key, (a = { r5: [], r15: [], peak: [], trough: [] }));
+    a.r5.push(s.ret[5]); a.r15.push(s.ret[15] ?? s.ret[5]); a.peak.push(s.peak); a.trough.push(s.trough);
+    if (a.r5.length > FLOWLOG.keepPerKey) for (const k in a) a[k].shift();
+  }
+}
+// load saved outcomes (streamed: the file grows by tens of MB a day)
+if (fs.existsSync(FLOWLOG_FILE)) {
+  const rl = readline.createInterface({ input: fs.createReadStream(FLOWLOG_FILE) });
+  rl.on("line", (line) => { try { addInflowOutcome(JSON.parse(line)); flowLogged++; } catch {} });
+  rl.on("close", () => console.log(`[inflow] loaded ${flowLogged} logged samples`));
+}
+
+function inflowStats() {
+  const med = (x) => { const y = [...x].sort((a, b) => a - b); return y.length ? y[Math.floor(y.length / 2)] : null; };
+  const share = (x, f) => (x.length ? x.filter(f).length / x.length : null);
+  const out = {};
+  for (const [key, a] of inflowAgg) {
+    out[key] = {
+      n: a.r5.length, up5: share(a.r5, (v) => v > 0), med5: med(a.r5), med15: med(a.r15),
+      medPeak: med(a.peak), hit30: share(a.peak, (v) => v >= 0.3), dump30: share(a.trough, (v) => v <= -0.3),
+    };
+  }
+  return { logged: flowLogged, pending: flowPending.length, everyS: FLOWLOG.everyMs / 1000, states: out };
+}
+
+const r4 = (v) => (v == null ? null : +v.toFixed(4));
+setInterval(() => {
+  const now = Date.now();
+  if (now - stats.since < FLOWLOG.warmupMs) return;
+  for (const [mint, h] of hist) {
+    if (!h.length || now - h[h.length - 1].t > 60_000) continue;
+    const f = IF.compute(h, now, { since: stats.since, rvOf: (tr) => realOf(tr).rv });
+    if (f.in60 < FLOWLOG.minIn60 || !f.p0) continue;
+    const first = Math.max(h[0].t, stats.since);
+    flowPending.push({
+      t: now, mint, venue: h[h.length - 1].venue, mc0: mcUsd(mint, f.p0),
+      seen: Math.round((now - first) / 1000), // seconds of history (coin age, capped by server uptime and HISTORY_MIN)
+      st: f.state, br: f.breadth, ab: f.absorbed, steady: f.steady, neg: f.negative,
+      net10: r4(f.net10), in10: r4(f.in10), base: r4(f.base), ratio: +f.ratio.toFixed(2),
+      net60: r4(f.net60), in60: r4(f.in60), out60: r4(f.out60), top5: r4(f.top5),
+      buyers30: f.buyers30, new30: f.newBuyers30, real60: r4(f.realPct60), pc60: r4(f.priceChg60),
+      p0: f.p0, hi: f.p0, lo: f.p0, scanned: now, ret: {},
+    });
+  }
+}, FLOWLOG.everyMs);
+
+// score pending samples: only trades since the last pass are scanned
+setInterval(() => {
+  const now = Date.now();
+  let keep = 0;
+  for (const s of flowPending) {
+    const h = hist.get(s.mint) || [];
+    const end = Math.min(now, s.t + 15 * 60_000);
+    for (let i = h.length - 1; i >= 0 && h[i].t > s.scanned; i--) {
+      const tr = h[i];
+      if (tr.t > end || tr.sol < 0.0001 || !(tr.tok > 0)) continue;
+      const p = tr.sol / tr.tok;
+      if (p > s.hi) s.hi = p;
+      if (p < s.lo) s.lo = p;
+    }
+    s.scanned = end;
+    for (const m of HORIZONS) {
+      if (s.ret[m] !== undefined || now < s.t + m * 60_000) continue;
+      const p = priceAt(h, s.t + m * 60_000);
+      s.ret[m] = p ? r4(p / s.p0 - 1) : null;
+    }
+    if (now >= s.t + 15 * 60_000) {
+      const { p0, hi, lo, scanned, ...rest } = s;
+      const done = { ...rest, mc0: s.mc0 ?? mcUsd(s.mint, p0), peak: r4(hi / p0 - 1), trough: r4(lo / p0 - 1) };
+      fs.mkdir(path.dirname(FLOWLOG_FILE), { recursive: true }, () => fs.appendFile(FLOWLOG_FILE, JSON.stringify(done) + "\n", () => {}));
+      addInflowOutcome(done);
+      flowLogged++;
+    } else flowPending[keep++] = s;
+  }
+  flowPending.length = keep;
+}, 5000);
+
 function pushAlerts(list) {
   if (!alertClients.size) return;
   const payload = `data: ${JSON.stringify({ alerts: list, meta: metaForTop(new Set(list.map((a) => a.mint))) })}\n\n`;
@@ -993,6 +1094,11 @@ http
       w.clients.add(res);
       w.lastViewer = Date.now();
       req.on("close", () => { w.clients.delete(res); w.lastViewer = Date.now(); });
+      return;
+    }
+    if (url.pathname === "/api/inflow-stats") {
+      res.writeHead(200, { "content-type": "application/json", "cache-control": "no-cache" });
+      res.end(JSON.stringify(inflowStats()));
       return;
     }
     if (url.pathname === "/api/kline") {

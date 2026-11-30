@@ -111,3 +111,33 @@
 .heat-legend .grad { width: 180px; height: 10px; border-radius: 3px; }
 .heat-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 4px; vertical-align: -1px; }
 #drHeat.hot { cursor: pointer; }
+
+/* inflow quality */
+.inf { display: grid; grid-template-columns: minmax(220px, 1fr) minmax(280px, 1.5fr) minmax(300px, 1.4fr); gap: 0; margin: 12px 0; background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+.inf > div { padding: 12px 14px; min-width: 0; }
+.inf > div + div { border-left: 1px solid var(--grid); }
+@media (max-width: 1100px) { .inf { grid-template-columns: 1fr; } .inf > div + div { border-left: 0; border-top: 1px solid var(--grid); } }
+.inf-label { color: var(--text-secondary); font-size: 12px; margin-bottom: 8px; }
+.inf-badge { display: inline-block; font-size: 17px; padding: 5px 14px; }
+.inf-text { font-size: 12.5px; color: var(--text-secondary); margin-top: 8px; line-height: 1.4; }
+.inf-rec { font-size: 12.5px; margin-top: 8px; line-height: 1.45; color: var(--text-secondary); }
+.inf-rec b { color: var(--text-primary); font-weight: 600; }
+.inf-rec .pos, .inf-rec .neg { font-weight: 600; }
+.inf-bars { display: flex; gap: 2px; height: 72px; }
+.inf-col { flex: 1; display: flex; flex-direction: column; border-radius: 3px; cursor: default; }
+.inf-col.win { background: rgba(255,255,255,0.05); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.14); }
+.inf-col.cur { box-shadow: inset 0 0 0 1px var(--text-secondary); }
+.inf-col .h { flex: 1; display: flex; }
+.inf-col .h.top { align-items: flex-end; border-bottom: 1px solid var(--grid); }
+.inf-col .h.bot { align-items: flex-start; }
+.inf-col i { display: block; width: 100%; border-radius: 2px; }
+.inf-col .top i { background: var(--up); }
+.inf-col .bot i { background: var(--sell); }
+.inf-col:hover { background: rgba(255,255,255,0.08); }
+.inf-axis { display: flex; justify-content: space-between; font-size: 11px; color: var(--text-secondary); margin-top: 4px; }
+.inf-rows { display: grid; gap: 7px; align-content: start; }
+.inf-row { display: grid; grid-template-columns: 92px 1fr auto; gap: 8px; align-items: center; font-size: 12.5px; }
+.inf-row .k { color: var(--text-secondary); }
+.inf-row .v { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inf-row .drw { font-size: 11px; padding: 1px 8px; white-space: nowrap; }
+.inf-row .drw.na { color: var(--text-secondary); border-color: var(--border); font-weight: 500; }

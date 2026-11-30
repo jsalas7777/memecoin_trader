@@ -38,6 +38,21 @@
       <div class="kpi" title="Share of this coin's volume that is genuine demand, not bots (round trips, dust, wash wallets, sandwiches, bundles)"><div class="label">Real flow · last 5m</div><div class="value" id="kReal">–</div><div class="kpi-sub" id="kRealSub"></div></div>
     </section>
 
+    <section class="inf" id="inf" aria-label="Inflow quality">
+      <div class="inf-state">
+        <div class="inf-label">Inflow quality <span class="muted">· real flow, bots removed</span></div>
+        <div class="inf-badge drw mid" id="infBadge">Waiting…</div>
+        <div class="inf-text" id="infText"></div>
+        <div class="inf-rec" id="infRec"></div>
+      </div>
+      <div class="inf-strip">
+        <div class="inf-label">Real net SOL per 10s <span class="muted">· last 5 min · boxed = the minute that sets “steady”</span></div>
+        <div class="inf-bars" id="infBars"></div>
+        <div class="inf-axis"><span>−5m</span><span>now</span></div>
+      </div>
+      <div class="inf-rows" id="infRows"></div>
+    </section>
+
     <section class="controls" aria-label="Chart controls">
       <div class="seg" role="radiogroup" aria-label="Timeframe" id="res">
         <button role="radio" data-v="1" aria-checked="true">1s</button>
@@ -153,7 +168,9 @@
     <div class="tip" id="tip" role="tooltip" hidden></div>
   </main>
   <script src="/realflow.js"></script>
+  <script src="/inflow.js"></script>
   <script src="/token.js"></script>
+  <script src="/inflowpanel.js"></script>
   <script src="/walletmap.js"></script>
   <script src="/dumprisk.js"></script>
 </body>

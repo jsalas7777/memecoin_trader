@@ -204,12 +204,14 @@ function ensureCL() {
   const { units, stats } = RealFlow.classify(trades, RealFlow.RULES, { botWallets });
   const reasonById = new Map(); // raw trade id -> bot reason
   const real = [];
+  const rvById = new Map(); // raw trade id -> signed real SOL it carries (inflow.js)
   const perUser = new Map(); // user -> {bot, total, reasons}
   for (const u of units) {
     const carrier = u.legs[u.legs.length - 1];
     if (u.reason) for (const leg of u.legs) reasonById.set(leg.id, u.reason);
     else {
       real.push(u);
+      rvById.set(carrier.id, u.buy ? u.sol : -u.sol);
       for (const leg of u.legs) if (leg !== carrier) reasonById.set(leg.id, "roundtrip");
     }
     let x = perUser.get(u.user);
@@ -230,7 +232,7 @@ function ensureCL() {
   trades.forEach((t, i) => { rawT[i] = t.t; rawCum[i + 1] = rawCum[i] + t.sol; });
   const realT = new Float64Array(real.length), realCum = new Float64Array(real.length + 1);
   real.forEach((u, i) => { realT[i] = u.t; realCum[i + 1] = realCum[i] + u.sol; });
-  CL = { ver: tradesVer, units, real, stats, reasonById, botUsers, rawT, rawCum, realT, realCum };
+  CL = { ver: tradesVer, units, real, rvById, stats, reasonById, botUsers, rawT, rawCum, realT, realCum };
   return CL;
 }
 
