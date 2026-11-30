@@ -451,8 +451,7 @@ cv.addEventListener("mouseleave", () => { hover = null; hideTip(); });
 cv.addEventListener("click", (e) => {
   const h = hitTest(e);
   if (!h) return;
-  if (e.metaKey || e.ctrlKey) window.open(tokenUrl(h.mint), "_blank");
-  else location.href = tokenUrl(h.mint);
+  window.open(tokenUrl(h.mint), "_blank"); // new tab: the map keeps running
 });
 
 function tipHtml(r, part) {
@@ -516,7 +515,7 @@ function fillList(ol, rows, emptyText) {
   ol.innerHTML = rows.map((r) => {
     const m = metaCache[r.mint];
     const label = seen[name(r.mint)] > 1 ? `${name(r.mint)} ·${r.mint.slice(-4)}` : name(r.mint);
-    return `<li><a href="${tokenUrl(r.mint)}" title="${esc(m?.name || r.mint)}">${esc(label)}</a>
+    return `<li><a href="${tokenUrl(r.mint)}" target="_blank" title="${esc(m?.name || r.mint)}">${esc(label)}</a>
       <span class="io">${fmtSol(r.in)} in · ${fmtSol(r.out)} out</span>
       <span class="net ${r.net >= 0 ? "pos" : "neg"}">${r.net >= 0 ? "+" : "−"}${fmtSol(Math.abs(r.net))}</span></li>`;
   }).join("");

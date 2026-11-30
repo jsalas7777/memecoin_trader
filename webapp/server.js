@@ -167,7 +167,6 @@ function recordAmm(ev, info) {
   record({ t: ev.t, slot: ev.slot, sig: ev.sig, mint: info.mint, buy, sol, tok, user: ev.user, venue: "pumpswap", ...rv });
 }
 
-const outbox = []; // trades not yet sent to browsers (the live trade list)
 let nextId = 1;
 const NOT_MEMECOINS = new Set([WSOL, "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v" /* USDC */, "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB" /* USDT */]);
 function record(tr) {
@@ -175,7 +174,6 @@ function record(tr) {
   tr.id = nextId++;
   tr.sol = +tr.sol.toFixed(6);
   trades.push(tr);
-  if (outbox.length < 5000) outbox.push(tr);
   addFlow(tr);
   let h = hist.get(tr.mint);
   if (!h) hist.set(tr.mint, (h = []));
@@ -470,10 +468,14 @@ function snapshot() {
   });
 
   const metaOut = metaForTop(shown);
+  const risk = {};
   for (const mint of shown) {
     const s = sparkSigs.get(mint);
     if (s) spark.set(mint, s.map((x) => x.size));
+    risk[mint] = riskOf(mint);
   }
+  // background holder fetches: coins steady over 30s first, then the faster windows
+  boardMints = [...new Set([30, 60, 5, 1].flatMap((w) => [...windows[w].rows, ...windows[w].rowsReal].map((r) => r.mint)))];
 
   return {
     now,
@@ -482,6 +484,8 @@ function snapshot() {
     windows,
     spark: Object.fromEntries(spark),
     meta: metaOut,
+    risk,
+    gmgnPaused: Math.max(0, Math.ceil((gmgnState.pausedUntil - now) / 1000)),
   };
 }
 
@@ -492,11 +496,8 @@ setInterval(() => { stats.msgRate = stats.msgs - lastMsgs; lastMsgs = stats.msgs
 
 const clients = new Set();
 setInterval(() => {
-  const fresh = outbox.splice(0);
   if (clients.size === 0) return;
   const snap = snapshot();
-  snap.trades = fresh;
-  Object.assign(snap.meta, metaFor(new Set(fresh.map((t) => t.mint))));
   const payload = `data: ${JSON.stringify(snap)}\n\n`;
   for (const res of clients) res.write(payload);
 }, TICK_MS);
@@ -680,6 +681,116 @@ function gmgnHolders(mint) {
   return pending;
 }
 
+// ---------------------------------------------------------------- dump risk on the board
+// The token page's dump simulator, run here for the coins on the board: how far the market
+// cap falls if the top 10 holders (and, separately, the insiders: dev team, bundlers,
+// snipers) sell into the coin's own pool. Holders come from GMGN's top 100 (5 points a call),
+// so the board fetches them slowly in the background: one coin every few seconds, only while
+// the GMGN queue is idle, so open token pages (holder counts, charts) always go first.
+const SELL_FEE = { pump: 0.0125, pumpswap: 0.003 };
+const BOARD_FETCH_EVERY_MS = 8000;
+const BOARD_HOLDERS_MAX_AGE = 3 * 60_000;
+const INSIDER_TAGS = ["dev_team", "dev", "creator", "bundler", "sniper", "rat_trader", "insider"];
+const riskCache = new Map(); // mint -> {at, r}
+const riskFail = new Map(); // mint -> time of the last failed holders fetch
+let boardMints = []; // coins on the board, most important first (set by snapshot())
+let lastBoardFetch = 0;
+
+setInterval(() => {
+  const now = Date.now();
+  if (!clients.size || now - lastBoardFetch < BOARD_FETCH_EVERY_MS) return;
+  if (now < gmgnState.pausedUntil || gmgnState.next - now > 1000) return; // GMGN busy
+  const due = boardMints.find((m) => {
+    const h = holdersCache.get(m);
+    if (h?.pending || (h?.data && now - h.at < BOARD_HOLDERS_MAX_AGE)) return false;
+    return !(now - (riskFail.get(m) || 0) < 2 * 60_000);
+  });
+  if (!due) return;
+  lastBoardFetch = now;
+  gmgnHolders(due).catch(() => {
+    riskFail.set(due, Date.now());
+    if (riskFail.size > 500) riskFail.delete(riskFail.keys().next().value);
+  });
+}, 1000);
+
+function riskOf(mint) {
+  const now = Date.now();
+  const c = riskCache.get(mint);
+  if (c && now - c.at < 2000) return c.r;
+  const r = computeRisk(mint, now);
+  riskCache.set(mint, { at: now, r });
+  if (riskCache.size > 300) riskCache.delete(riskCache.keys().next().value);
+  return r;
+}
+
+// Token decimals: from the metadata when we have it; pump.fun curve coins are always 6;
+// otherwise read off the pool: its raw reserve vs the balance GMGN shows for that pool.
+function decimalsOf(mint, snap, res) {
+  const m = meta.get(mint)?.decimals;
+  if (m != null) return m;
+  if (res.venue === "pump") return 6;
+  const pools = snap.list.filter((x) => x.pool && x.bal > 0);
+  if (pools.length === 1) {
+    const e = Math.round(Math.log10(res.rt / pools[0].bal));
+    if (e >= 0 && e <= 12) return e;
+  }
+  return 6;
+}
+
+function computeRisk(mint, now) {
+  const snap = holdersCache.get(mint)?.data;
+  if (!snap) return { wait: holdersCache.get(mint)?.pending || !riskFail.has(mint) ? "holders" : "failed" };
+  const h = hist.get(mint) || [];
+  let res = null;
+  for (let i = h.length - 1; i >= 0; i--) if (h[i].rs > 0 && h[i].rt > 0) { res = h[i]; break; }
+  if (!res) return { wait: "reserves" };
+  const d = 10 ** decimalsOf(mint, snap, res);
+  const ref = snap.list.find((x) => x.pct > 0 && x.bal > 0);
+  const sup = ref ? ref.bal / ref.pct : meta.get(mint)?.supply || 1e9;
+
+  // GMGN's holders, kept live with our trades since the snapshot
+  const wallets = new Map();
+  for (const x of snap.list) if (!x.pool) wallets.set(x.a, { a: x.a, bal: x.bal, tags: x.tags });
+  for (const tr of h) {
+    if (tr.t <= snap.at || !(tr.tok > 0)) continue;
+    let w = wallets.get(tr.user);
+    if (!w) { if (!tr.buy) continue; wallets.set(tr.user, (w = { a: tr.user, bal: 0, tags: [] })); }
+    w.bal = Math.max(0, w.bal + (tr.buy ? 1 : -1) * (tr.tok / d));
+  }
+  const holders = [...wallets.values()].filter((w) => w.bal > 0).sort((a, b) => b.bal - a.bal);
+  if (!holders.length) return { wait: "holders" };
+
+  const fee = SELL_FEE[res.venue] ?? 0.01;
+  const price0 = res.rs / res.rt; // SOL per raw token
+  const sim = (ws) => {
+    const tok = ws.reduce((s, w) => s + w.bal, 0);
+    const y = res.rt + tok * d, x = (res.rs * res.rt) / y;
+    return { drop: +(x / y / price0 - 1).toFixed(4), sol: +((res.rs - x) * (1 - fee)).toFixed(3), pct: +(tok / sup).toFixed(4), n: ws.length };
+  };
+  const top10 = sim(holders.slice(0, 10));
+  const insiders = holders.filter((w) => w.tags?.some((t) => INSIDER_TAGS.includes(t)));
+  const ins = insiders.length ? sim(insiders) : { drop: 0, sol: 0, pct: 0, n: 0 };
+
+  // real buying pace over the last 5 minutes (or since our history of the coin starts)
+  const cut = now - 5 * 60_000;
+  let realBuy = 0;
+  for (let i = h.length - 1; i >= 0 && h[i].t >= cut; i--) { const rv = realOf(h[i]).rv; if (rv > 0) realBuy += rv; }
+  const span = Math.max(1, (now - Math.max(cut, h[0]?.t ?? now)) / 60_000);
+  const rate = realBuy / span; // SOL per minute
+  const mcSol = price0 * d * sup;
+
+  return {
+    top10, ins,
+    top1: +((holders[0].bal) / sup).toFixed(4),
+    mins: rate > 0 ? +(top10.sol / rate).toFixed(1) : null, // minutes of real buying to absorb the top 10 selling
+    rate: +rate.toFixed(3),
+    mc: gmgnState.solUsd ? Math.round(mcSol * gmgnState.solUsd) : null,
+    mcSol: +mcSol.toFixed(2),
+    venue: res.venue,
+    age: now - snap.at, // how old the holder list is
+  };
+}
+
 // ---------------------------------------------------------------- real-flow alerts (screener)
 // Every second, look for coins where REAL net inflow (bots removed) suddenly speeds up, driven
 // by many new real buyers and not concentrated in a few wallets. Each alert is scored with
@@ -838,9 +949,6 @@ http
     if (url.pathname === "/stream") {
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
       res.write("retry: 2000\n\n");
-      // Seed the trade list with the most recent trades so it isn't empty on page load.
-      const recent = trades.slice(-300);
-      res.write(`event: backfill\ndata: ${JSON.stringify({ trades: recent, meta: metaFor(new Set(recent.map((t) => t.mint))) })}\n\n`);
       clients.add(res);
       req.on("close", () => clients.delete(res));
       return;

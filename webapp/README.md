@@ -39,13 +39,18 @@ Helius websocket (logsSubscribe)  ──>  server.js  ──SSE, 4×/s──>  b
 - Window toggle: 1s / 5s / 30s / 60s. "Last 1s" is a rolling 1000 ms window, so bars don't
   reset to zero at every second boundary.
 - **Pause** (or press space) freezes the list so you can read it. Click any row to open the coin's
-  token page (cmd/ctrl-click for a new tab). The "Top coin" card links the same way.
-- **Live trades** panel (right): every trade as it lands — time, buy/sell, coin, SOL, wallet.
-  Click a trade to open the transaction on Solscan, the wallet to open it on GMGN, or the coin
-  to open its token page. The **Trades** button on a ranking row does the same; the
-  list then also loads that coin's trades from the last 60s and shows buy/sell totals.
-  Esc or "All coins ✕" goes back to every coin. Comes from the same stream, so no extra credits.
-- Hover a row, a trade or a timeline bar for details.
+  token page in a new tab (so the board keeps running). The "Top coin" card, the alerts and the
+  flow map's bubbles and list open coins the same way.
+- **Dump** column: the token page's dump simulator, run on the server for the coins on the
+  board. It shows how far the market cap falls if the top 10 holders sell into the coin's own
+  pool (red at −80% or worse, amber at −50%). Hover for the insiders' (dev team, bundlers,
+  snipers) version, SOL they'd take out, the top holder's share, and how many minutes of real
+  buying it would take to absorb it. Holders come from GMGN's top 100 (5 points a call), so the
+  server fetches them in the background, one coin every 8s and only while the GMGN queue is
+  idle, which keeps open token pages first. A new coin shows "…" until its turn (each coin
+  refreshes about every 3 minutes).
+- A coin's own trades are on its token page (the board no longer has a live trade list).
+- Hover a row or a timeline bar for details.
 
 ## Flow map (`/map`)
 
@@ -69,7 +74,7 @@ live trade travels its river as a dot sized by its SOL.
 
 ## Token page (`/token/<mint>`)
 
-Click a coin's name anywhere (board ranking, live trades, top coin, flow map) to open its page.
+Click a coin anywhere (board ranking, alerts, top coin, flow map) to open its page in a new tab.
 
 - **Kline** with 1s / 30s / 60s / 6m blocks, as market cap or price, in USD.
   Candles come from this server's own trades of the coin, kept for `HISTORY_MIN` minutes

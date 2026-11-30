@@ -93,7 +93,7 @@
         body: `+${fmtSol(a.net10)} SOL real net in 10s · ${a.newBuyers} new real buyers · top 5 = ${Math.round(a.top5 * 100)}%`,
         tag: `alert-${a.id}`,
       });
-      n.onclick = () => { window.focus(); location.href = tokenUrl(a.mint); };
+      n.onclick = () => { window.open(tokenUrl(a.mint), "_blank"); };
     }
   }
 
@@ -122,7 +122,7 @@
     row.className = "al-row";
     row.innerHTML = `
       <span class="al-time"></span>
-      <span class="al-coin"><img alt="" hidden referrerpolicy="no-referrer"><span class="ph"></span><a href="${tokenUrl(a.mint)}"></a></span>
+      <span class="al-coin"><img alt="" hidden referrerpolicy="no-referrer"><span class="ph"></span><a href="${tokenUrl(a.mint)}" target="_blank"></a></span>
       <span class="al-why"></span>
       <svg class="al-spark" viewBox="0 0 130 26" preserveAspectRatio="none" aria-hidden="true"></svg>
       <span class="al-ret mc"></span>

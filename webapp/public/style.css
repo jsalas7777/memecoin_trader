@@ -79,7 +79,7 @@ h1 { font-size: 22px; margin: 0 0 4px; letter-spacing: -0.01em; }
 .timeline .b:hover { background: var(--buy); }
 
 .board { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
-.thead, .row { display: grid; grid-template-columns: 30px minmax(140px, 1.3fr) minmax(120px, 2.4fr) 48px 56px 64px 46px 104px 58px; gap: 10px; align-items: center; padding: 0 14px; }
+.thead, .row { display: grid; grid-template-columns: 30px minmax(140px, 1.3fr) minmax(120px, 2.4fr) 48px 56px 64px 46px 54px 104px; gap: 10px; align-items: center; padding: 0 14px; }
 .thead { height: 36px; color: var(--text-secondary); font-size: 12px; border-bottom: 1px solid var(--border); }
 .num { text-align: right; }
 .rows { position: relative; }
@@ -115,8 +115,7 @@ h1 { font-size: 22px; margin: 0 0 4px; letter-spacing: -0.01em; }
 .tip .line { display: flex; justify-content: space-between; gap: 16px; }
 
 /* layout: ranking + live trades side by side */
-.main { display: grid; grid-template-columns: minmax(0, 1fr) 480px; gap: 12px; align-items: start; }
-@media (max-width: 1240px) { .main { grid-template-columns: 1fr; } }
+.main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-items: start; }
 .row.selected { background: color-mix(in srgb, var(--buy) 10%, transparent); box-shadow: inset 3px 0 0 var(--buy); }
 .tbtn { font: inherit; font-size: 12px; color: var(--text-primary); background: var(--surface-1); border: 1px solid var(--border); border-radius: 6px; padding: 3px 8px; cursor: pointer; }
 .tbtn:hover, .row.selected .tbtn { border-color: var(--buy); color: var(--buy); }
@@ -147,8 +146,8 @@ h1 { font-size: 22px; margin: 0 0 4px; letter-spacing: -0.01em; }
 .ftr.big .fsol { font-weight: 700; }
 
 @media (max-width: 760px) {
-  .thead, .row { grid-template-columns: 26px minmax(100px, 1fr) minmax(50px, 1fr) 40px 44px 58px; }
-  .thead span:nth-child(5), .thead span:nth-child(6), .thead span:nth-child(8), .row > :nth-child(5), .row > :nth-child(6), .row > :nth-child(8) { display: none; }
+  .thead, .row { grid-template-columns: 26px minmax(100px, 1fr) minmax(50px, 1fr) 40px 44px 50px; }
+  .thead span:nth-child(5), .thead span:nth-child(6), .thead span:nth-child(9), .row > :nth-child(5), .row > :nth-child(6), .row > :nth-child(9) { display: none; }
 }
 
 /* page nav (board / flow map) */
@@ -162,6 +161,13 @@ h1 { font-size: 22px; margin: 0 0 4px; letter-spacing: -0.01em; }
 .real.hi { color: #fff; background: #0a9c25; }
 .real.mid { color: #191919; background: var(--warning); }
 .real.lo { color: #fff; background: var(--critical); }
+
+/* dump-risk pill on the board: market cap drop if the top 10 holders sell */
+.dump { justify-self: end; font-size: 11.5px; font-weight: 600; padding: 2px 6px; border-radius: 6px; color: var(--text-secondary); background: color-mix(in srgb, var(--text-primary) 6%, transparent); min-width: 42px; text-align: center; font-variant-numeric: tabular-nums; }
+.dump.hi { color: #fff; background: var(--critical); }
+.dump.mid { color: #191919; background: var(--warning); }
+.dump.lo { color: var(--buy); background: color-mix(in srgb, var(--buy) 14%, transparent); }
+.dump.wait { opacity: .6; }
 
 /* real-flow alerts */
 .alerts { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; margin-bottom: 12px; overflow: hidden; }
