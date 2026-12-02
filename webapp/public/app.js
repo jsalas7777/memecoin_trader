@@ -134,6 +134,13 @@ function render(snap) {
     sym.firstChild.textContent = name(r.mint);
     sym.title = m?.name || r.mint;
     el.querySelector(".venue").textContent = r.venue === "pumpswap" ? "PumpSwap" : "pump.fun";
+    // Opportunity filter: matching now, or held (stopped matching; faded, with the reason)
+    const oi = oppOn ? snap.opp?.coins?.[r.mint] : null;
+    el._opp = oi;
+    el.classList.toggle("held", !!oi && !oi.live);
+    const otag = el.querySelector(".otag");
+    otag.textContent = !oi ? "" : oi.live ? `matching · ${fmtAgo(snap.now - oi.first)}` : `${oi.why} · ${fmtAgo(snap.now - oi.last)} ago`;
+    otag.className = `otag ${oi ? (oi.live ? "live" : "off") : ""}`;
     const img = el.querySelector("img");
     if (m?.image && img.dataset.src !== m.image) { img.dataset.src = m.image; img.src = m.image; img.hidden = false; el.querySelector(".ph").hidden = true; }
 
@@ -182,12 +189,24 @@ function renderOpp(o, shown) {
   if (!oppOn || !o) return;
   const rule = `Made on pump.fun · <b>MC 5m below 0</b> · at least <b>${fmtInt(o.minTx)} tx</b> and <b>${fmtInt(o.minTraders)} traders</b> in the last 60s`;
   const warm = o.warmIn > 0 ? ` · 5m change needs 5 min of server history (<b>${Math.ceil(o.warmIn / 60)} min</b> left)` : "";
-  // the list is capped at the top 25, so only a short list means some matches didn't trade
-  const quiet = o.n > shown && shown < 25 ? ` (${o.n - shown} quiet in the last ${windowSec}s; try a longer window)` : "";
-  $("oppNote").innerHTML = `${rule}${warm} · <b>${fmtInt(o.n)}</b> match${quiet}`;
+  const held = o.held ? ` · <b>${fmtInt(o.held)}</b> stopped matching, kept ${o.holdMin} min (faded)` : "";
+  $("oppNote").innerHTML = `${rule}${warm} · <b>${fmtInt(o.n)}</b> matching now${held}`;
   $("empty").textContent = o.warmIn > 0 ? "Warming up: the 5 minute market cap change isn't ready yet."
-    : o.n ? `The ${o.n === 1 ? "match" : `${o.n} matches`} had no trades in the last ${windowSec}s.`
-    : "No pump.fun coin is down over 5 minutes with this much activity right now.";
+    : `No pump.fun coin is down over 5 minutes with this much activity right now (or in the last ${o.holdMin} min).`;
+}
+
+function oppTip(oi) {
+  if (!oi) return "";
+  const t = last?.now || Date.now();
+  return `<div class="k" style="margin-top:8px">Opportunity filter</div>
+    <div class="line"><span class="k">Status</span><span>${oi.live ? "<b>matching now</b>" : `stopped matching: <b>${esc(oi.why)}</b>`}</span></div>
+    <div class="line"><span class="k">First matched</span><span>${fmtAgo(t - oi.first)} ago</span></div>
+    ${oi.live ? "" : `<div class="line"><span class="k">Last matched</span><span>${fmtAgo(t - oi.last)} ago · leaves the list ${last?.opp?.holdMin} min after</span></div>`}
+    <div class="line"><span class="k">Last 60s</span><span>${fmtInt(oi.tx60)} tx · ${fmtInt(oi.traders60)} traders</span></div>`;
+}
+function fmtAgo(ms) {
+  const sec = Math.max(0, Math.round(ms / 1000));
+  return sec < 60 ? `${sec}s` : `${Math.floor(sec / 60)}m ${String(sec % 60).padStart(2, "0")}s`;
 }
 
 function makeRow(mint) {
@@ -199,7 +218,7 @@ function makeRow(mint) {
       <img alt="" hidden referrerpolicy="no-referrer"><span class="ph"></span>
       <span class="txt">
         <a class="sym" href="${tokenUrl(mint)}" target="_blank"><span></span></a>
-        <span class="mint">${mint.slice(0, 4)}…${mint.slice(-5)}<span class="venue"></span></span>
+        <span class="mint">${mint.slice(0, 4)}…${mint.slice(-5)}<span class="venue"></span><span class="otag"></span></span>
       </span>
     </span>
     <span class="bar"><i class="buy"></i><i class="sell"></i></span>
@@ -216,7 +235,7 @@ function makeRow(mint) {
     if (e.target.closest("a")) return;
     openToken(mint);
   });
-  el.addEventListener("mousemove", (e) => showRowTip(e, el._data, el._risk, el._mc));
+  el.addEventListener("mousemove", (e) => showRowTip(e, el._data, el._risk, el._mc, el._opp));
   el.addEventListener("mouseleave", hideTip);
   return el;
 }
@@ -256,7 +275,7 @@ function renderTimeline(totals) {
 }
 
 // ---------------------------------------------------------------- tooltip
-function showRowTip(e, r, risk, mc) {
+function showRowTip(e, r, risk, mc, oi) {
   if (!r) return;
   const m = metaCache[r.mint];
   const pct = r.tx ? Math.round((r.buys / (r.buys + r.sells || 1)) * 100) : 0;
@@ -269,6 +288,7 @@ function showRowTip(e, r, risk, mc) {
     <div class="line"><span class="k">Unique traders</span><span>${fmtInt(r.traders)}</span></div>
     <div class="line"><span class="k">SOL volume</span><span>${fmtSol(r.sol)}</span></div>
     <div class="line"><span class="k">Real flow</span><span>${realPctOf(r) === undefined ? "no SOL volume" : realPctOf(r) == null ? "classifying…" : `${Math.round(realPctOf(r) * 100)}% of SOL · ${fmtInt(r.realTx)} real tx`}</span></div>
+    ${oppTip(oi)}
     ${mcTip(mc)}
     ${riskTip(risk)}
     <div class="k" style="margin-top:6px">Window: last ${windowSec}s · click: the coin's page in a new tab</div>`);

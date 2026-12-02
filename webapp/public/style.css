@@ -216,3 +216,10 @@ h1 { font-size: 22px; margin: 0 0 4px; letter-spacing: -0.01em; }
 .seg.locked { opacity: 0.45; pointer-events: none; }
 .opp-note { padding: 8px 14px; font-size: 12px; color: var(--text-secondary); border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--good) 7%, transparent); }
 .opp-note b { color: var(--text-primary); }
+.row.held { opacity: 0.55; }
+.row.held:hover { opacity: 1; }
+.otag { margin-left: 6px; font-size: 11px; }
+.otag.live { color: var(--good); }
+.otag.off { color: var(--text-secondary); }
+.coin .mint { display: block; overflow: hidden; text-overflow: ellipsis; }
+.coin .mint .otag { font-family: ui-sans-serif, system-ui, sans-serif; }

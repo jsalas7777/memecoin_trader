@@ -51,10 +51,13 @@ Helius websocket (logsSubscribe)  ──>  server.js  ──SSE, 4×/s──>  b
 - **Opportunity filter** (remembered): shows only coins made on pump.fun that already dumped
   but are still busy: market cap change over the last 5 minutes below 0, and at least
   `OPP_MIN_TX` transactions (default 50) from at least `OPP_MIN_TRADERS` unique traders
-  (default 20) in the last 60s. The server applies it before ranking, so the list is the top 25
-  matches, not a filtered top 25. Activity is always measured over 60s; the window toggle only
-  changes the ranking, so a short window can hide a match that had no trades in that second
-  (the note above the list counts them). The 5m change comes from the server's own trades, so
+  (default 20) in the last 60s. The server applies it before ranking, so the list holds the
+  matches themselves (up to 50), not a filtered top 25. A coin that stops matching (5m back above
+  0, or activity drops) stays listed for `OPP_HOLD_MIN` minutes (default 3) after it last
+  matched, faded and tagged with why it stopped, so it doesn't vanish before you can look at it.
+  Coins matching now sort first. Activity is always measured over 60s; the window toggle only
+  changes the order, and a listed coin with no trades in a short window shows zeros instead of
+  dropping off. The 5m change comes from the server's own trades, so
   the filter is empty for the first 5 minutes after the server starts. It ignores the origin
   switch (always pump.fun coins); KPIs and the timeline still cover every pump.fun coin.
 - **Pause** (or press space) freezes the list so you can read it. Click any row to open the coin's
@@ -358,6 +361,7 @@ Programs that emit look-alike events in the same transaction (one produced a fak
 | `HISTORY_MIN` | 30 | minutes of per-coin trade history for token pages |
 | `OPP_MIN_TX` | 50 | Opportunity filter: minimum transactions in the last 60s |
 | `OPP_MIN_TRADERS` | 20 | Opportunity filter: minimum unique traders in the last 60s |
+| `OPP_HOLD_MIN` | 3 | Opportunity filter: minutes a coin stays listed after it stops matching |
 
 ## Limits
 

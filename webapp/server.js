@@ -36,6 +36,11 @@ const HISTORY_MIN = Number(process.env.HISTORY_MIN || 30); // per-coin trade his
 // over the last 5 minutes) but still trade a lot. Activity is measured over the last 60s.
 const OPP_MIN_TX = Number(process.env.OPP_MIN_TX || 50); // transactions in the last 60s
 const OPP_MIN_TRADERS = Number(process.env.OPP_MIN_TRADERS || 20); // unique traders in the last 60s
+// A coin stays on the list this long after it last matched (faded, with the reason), so a coin
+// that bounces above 0 or goes quiet for a moment doesn't vanish before you can look at it.
+const OPP_HOLD_MS = Number(process.env.OPP_HOLD_MIN || 3) * 60_000;
+const OPP_MAX_ROWS = 50;
+const oppHeld = new Map(); // mint -> {first, last}: when it first and last matched
 if (!WS_URL || !HTTP_URL) {
   console.error("Missing HELIUS_API_KEY. Copy .env.example to .env and paste your free key from https://dashboard.helius.dev");
   process.exit(1);
@@ -550,25 +555,48 @@ function snapshot(pumpOnly = false, opp = false) {
     });
   }
 
-  // Opportunity filter: active over the last 60s first (cheap), then the 5 minute change
-  let opp5 = null;
+  // Opportunity filter: active over the last 60s first (cheap), then the 5 minute change.
+  // Coins that matched in the last OPP_HOLD_MS stay listed (held), with why they stopped.
+  let opp5 = null, oppInfo = null;
   if (opp) {
-    opp5 = new Map(); // mint -> 5m market cap change
-    for (const c of perWindow[WINDOWS.indexOf(60)].values()) {
+    opp5 = new Map(); // mint -> 5m market cap change, coins matching right now
+    const last60 = perWindow[WINDOWS.indexOf(60)];
+    for (const c of last60.values()) {
       if (c.sigs.size < OPP_MIN_TX || c.traders.size < OPP_MIN_TRADERS) continue;
       const v = mcChangeOf(c.mint)?.chg[5];
       if (v != null && v < 0) opp5.set(c.mint, v);
     }
+    for (const mint of opp5.keys()) {
+      const h = oppHeld.get(mint);
+      if (h) h.last = now; else oppHeld.set(mint, { first: now, last: now });
+    }
+    oppInfo = {};
+    for (const [mint, h] of oppHeld) {
+      if (now - h.last > OPP_HOLD_MS) { oppHeld.delete(mint); continue; }
+      const c = last60.get(mint), v = mcChangeOf(mint)?.chg[5];
+      const why = opp5.has(mint) ? null : [
+        v != null && v >= 0 ? "5m back above 0" : null,
+        (c?.sigs.size || 0) < OPP_MIN_TX ? "fewer tx" : null,
+        (c?.traders.size || 0) < OPP_MIN_TRADERS ? "fewer traders" : null,
+      ].filter(Boolean).join(", ") || "no 5m change";
+      oppInfo[mint] = { live: !why, why, first: h.first, last: h.last, tx60: c?.sigs.size || 0, traders60: c?.traders.size || 0 };
+    }
   }
+  const rowOf = (c) => ({ mint: c.mint, tx: c.sigs.size, buys: c.buySigs.size, sells: c.sellSigs.size, traders: c.traders.size, sol: +c.sol.toFixed(6), realSol: +c.realSol.toFixed(6), clsSol: +c.clsSol.toFixed(6), realTx: c.realTx, venue: c.venues.has("pumpswap") ? "pumpswap" : "pump" });
+  // a held coin with no trades in this window still gets a row (zeros), so it doesn't flicker
+  const emptyRow = (mint) => ({ mint, tx: 0, buys: 0, sells: 0, traders: 0, sol: 0, realSol: 0, clsSol: 0, realTx: 0, venue: hist.get(mint)?.at(-1)?.venue === "pumpswap" ? "pumpswap" : "pump" });
 
   const windows = {};
   const shown = new Set();
   WINDOWS.forEach((w, wi) => {
-    const all = [...perWindow[wi].values()]
-      .filter((c) => !opp5 || opp5.has(c.mint))
-      .map((c) => ({ mint: c.mint, tx: c.sigs.size, buys: c.buySigs.size, sells: c.sellSigs.size, traders: c.traders.size, sol: +c.sol.toFixed(6), realSol: +c.realSol.toFixed(6), clsSol: +c.clsSol.toFixed(6), realTx: c.realTx, venue: c.venues.has("pumpswap") ? "pumpswap" : "pump" }));
-    const rows = [...all].sort((a, b) => b.tx - a.tx || b.sol - a.sol).slice(0, TOP_N);
-    const rowsReal = [...all].sort((a, b) => b.realTx - a.realTx || b.realSol - a.realSol).slice(0, TOP_N);
+    const all = oppInfo
+      ? Object.keys(oppInfo).map((mint) => (perWindow[wi].has(mint) ? rowOf(perWindow[wi].get(mint)) : emptyRow(mint)))
+      : [...perWindow[wi].values()].map(rowOf);
+    // Opportunity: coins matching now first, then held ones; most active first within each
+    const live = (r) => (oppInfo?.[r.mint]?.live ? 1 : 0);
+    const n = oppInfo ? OPP_MAX_ROWS : TOP_N;
+    const rows = [...all].sort((a, b) => live(b) - live(a) || b.tx - a.tx || b.sol - a.sol).slice(0, n);
+    const rowsReal = [...all].sort((a, b) => live(b) - live(a) || b.realTx - a.realTx || b.realSol - a.realSol).slice(0, n);
     rows.forEach((r) => shown.add(r.mint));
     rowsReal.forEach((r) => shown.add(r.mint));
     windows[w] = { coins: perWindow[wi].size, tx: new Set(trades.filter((t) => now - t.t < w * 1000 && originOk(pumpOnly, t.mint)).map((t) => t.sig)).size, realTx: all.reduce((s, r) => s + r.realTx, 0), rows, rowsReal };
@@ -599,7 +627,10 @@ function snapshot(pumpOnly = false, opp = false) {
     pumpOnly,
     mode: boardMode(pumpOnly, opp),
     opp: opp5 && {
-      n: opp5.size, // coins that pass, before the per-window top 25
+      n: opp5.size, // coins matching right now
+      held: Object.keys(oppInfo).length - opp5.size, // stopped matching, still listed
+      holdMin: OPP_HOLD_MS / 60_000,
+      coins: oppInfo, // mint -> {live, why, first, last, tx60, traders60}
       minTx: OPP_MIN_TX,
       minTraders: OPP_MIN_TRADERS,
       warmIn: mcLocal(5, now) ? 0 : Math.ceil((5 * 60_000 - (now - stats.since)) / 1000), // s until our own 5m change works
