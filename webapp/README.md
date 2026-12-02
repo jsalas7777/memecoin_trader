@@ -38,6 +38,25 @@ Helius websocket (logsSubscribe)  ──>  server.js  ──SSE, 4×/s──>  b
 
 - Window toggle: 1s / 5s / 30s / 60s. "Last 1s" is a rolling 1000 ms window, so bars don't
   reset to zero at every second boundary.
+- **All coins / Made on pump.fun** (board and flow map, the choice is shared and remembered):
+  "Made on pump.fun" keeps only coins created on pump.fun, whether still on the bonding curve or
+  graduated to PumpSwap, and hides coins launched elsewhere that trade in a PumpSwap pool. The
+  server decides it from the chain: pump.fun creates a bonding-curve account (PDA
+  `["bonding-curve", mint]`) for every coin it launches and the account stays after graduation.
+  A trade on the curve settles it at once; PumpSwap-only coins are checked in batches of 100 per
+  second (one `getMultipleAccounts` call) and cached, so a new one shows up within a second or
+  two. The mint's "pump" suffix is not used: some pump.fun coins don't have it. The server ranks
+  the filtered coins (top 25, KPIs, timeline, flow totals), and the board's alert panel and its
+  scorecard, sound and notifications follow the same switch.
+- **Opportunity filter** (remembered): shows only coins made on pump.fun that already dumped
+  but are still busy: market cap change over the last 5 minutes below 0, and at least
+  `OPP_MIN_TX` transactions (default 50) from at least `OPP_MIN_TRADERS` unique traders
+  (default 20) in the last 60s. The server applies it before ranking, so the list is the top 25
+  matches, not a filtered top 25. Activity is always measured over 60s; the window toggle only
+  changes the ranking, so a short window can hide a match that had no trades in that second
+  (the note above the list counts them). The 5m change comes from the server's own trades, so
+  the filter is empty for the first 5 minutes after the server starts. It ignores the origin
+  switch (always pump.fun coins); KPIs and the timeline still cover every pump.fun coin.
 - **Pause** (or press space) freezes the list so you can read it. Click any row to open the coin's
   token page in a new tab (so the board keeps running). The "Top coin" card, the alerts and the
   flow map's bubbles and list open coins the same way.
@@ -49,6 +68,14 @@ Helius websocket (logsSubscribe)  ──>  server.js  ──SSE, 4×/s──>  b
   server fetches them in the background, one coin every 8s and only while the GMGN queue is
   idle, which keeps open token pages first. A new coin shows "…" until its turn (each coin
   refreshes about every 3 minutes).
+- **MC 1m / 5m / 1h** columns: market cap change over the last 1, 5 and 60 minutes (the same
+  as the price change, since supply is fixed). Measured on our own trades: the pool price now
+  vs right after the last trade before the window started. When our trade history doesn't reach
+  that far back (the server started less than the window ago, or the window is longer than
+  `HISTORY_MIN`, 30 min by default), the start price comes from GMGN's token info (1 point, one
+  board coin every 3s, refreshed every 4 min); those cells have a dotted underline. A coin younger
+  than the window is measured from its first trade, if the server saw it launch. "…" means no
+  start price yet. Hover a row for the market cap now and where each number came from.
 - A coin's own trades are on its token page (the board no longer has a live trade list).
 - Hover a row or a timeline bar for details.
 
@@ -329,6 +356,8 @@ Programs that emit look-alike events in the same transaction (one produced a fak
 | `RPC_WS_URL` / `RPC_HTTP_URL` | Helius URLs | override to use any other Solana RPC |
 | `GMGN_API_KEY` | GMGN public test key | token page: older candles, holder counts, SOL/USD |
 | `HISTORY_MIN` | 30 | minutes of per-coin trade history for token pages |
+| `OPP_MIN_TX` | 50 | Opportunity filter: minimum transactions in the last 60s |
+| `OPP_MIN_TRADERS` | 20 | Opportunity filter: minimum unique traders in the last 60s |
 
 ## Limits
 

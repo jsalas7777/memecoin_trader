@@ -13,6 +13,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import readline from "node:readline";
+import { createHash } from "node:crypto";
 import "./public/realflow.js"; // defines globalThis.RealFlow (shared with the token page)
 import "./public/inflow.js"; // defines globalThis.Inflow (shared with the token page)
 
@@ -31,6 +32,10 @@ const COMMITMENT = process.env.COMMITMENT || "processed"; // processed = fastest
 // public test key, which is shared by everyone and rate limited.
 const GMGN_KEY = process.env.GMGN_API_KEY || "gmgn_solbscbaseethmonadtron";
 const HISTORY_MIN = Number(process.env.HISTORY_MIN || 30); // per-coin trade history kept for token pages
+// Board's "Opportunity" filter: coins made on pump.fun that already dumped (market cap down
+// over the last 5 minutes) but still trade a lot. Activity is measured over the last 60s.
+const OPP_MIN_TX = Number(process.env.OPP_MIN_TX || 50); // transactions in the last 60s
+const OPP_MIN_TRADERS = Number(process.env.OPP_MIN_TRADERS || 20); // unique traders in the last 60s
 if (!WS_URL || !HTTP_URL) {
   console.error("Missing HELIUS_API_KEY. Copy .env.example to .env and paste your free key from https://dashboard.helius.dev");
   process.exit(1);
@@ -69,6 +74,13 @@ const meta = new Map(); // mint -> {symbol, name, image} | null (lookup failed)
 const metaQueue = new Set();
 const flowBuckets = new Map(); // epoch second -> Map(mint -> {b, s, nb, ns, amm})
 const hist = new Map(); // mint -> every trade of the last HISTORY_MIN minutes (for token pages)
+// mint -> {t, p}: first trade of each coin since the server started (price in SOL per raw token),
+// kept 2 hours so the board's 1h market cap change can measure young coins from their launch
+const firstSeen = new Map();
+setInterval(() => {
+  const cut = Date.now() - 2 * 3600_000;
+  for (const [mint, f] of firstSeen) { if (f.t >= cut) break; firstSeen.delete(mint); }
+}, 60_000);
 const dirtyMints = new Set(); // coins with new trades since the last real-flow classification
 const tokenWatch = new Map(); // mint -> {clients:Set, outbox:[], holders:[{t,n}], lastViewer, nextHolderAt, busy}
 const flowTx = new Map(); // signature+mint -> {sec, net, t}: net SOL of that tx for that coin
@@ -178,6 +190,9 @@ function record(tr) {
   tr.sol = +tr.sol.toFixed(6);
   trades.push(tr);
   addFlow(tr);
+  if (!firstSeen.has(tr.mint) && tr.sol >= 0.0001 && tr.tok > 0) firstSeen.set(tr.mint, { t: tr.t, p: tr.sol / tr.tok });
+  if (tr.venue === "pump") pumpMade.set(tr.mint, true); // trades on the pump.fun curve: made there
+  else if (!pumpMade.has(tr.mint)) originQueue.add(tr.mint);
   let h = hist.get(tr.mint);
   if (!h) hist.set(tr.mint, (h = []));
   h.push(tr);
@@ -272,7 +287,7 @@ const realOf = (tr) => (tr.cls ? tr : { rv: tr.buy ? tr.sol : -tr.sol, ru: 1 });
 
 // Per window: SOL that flowed into each coin (buys) and out of it (sells).
 // Sends the coins with the most total flow plus the biggest net inflows and net outflows.
-function flowSnapshot() {
+function flowSnapshot(pumpOnly = false) {
   const now = Date.now();
   const nowSec = Math.floor(now / 1000);
   pruneFlow(nowSec);
@@ -285,6 +300,7 @@ function flowSnapshot() {
   const real = Object.fromEntries(FLOW_WINDOWS.map((w) => [w, { map: new Map(), in: 0, out: 0 }]));
   const maxAge = FLOW_WINDOWS.at(-1) * 1000;
   for (const [mint, h] of hist) {
+    if (!originOk(pumpOnly, mint)) continue;
     for (let i = h.length - 1; i >= 0; i--) {
       const age = now - h[i].t;
       if (age >= maxAge) break;
@@ -304,6 +320,7 @@ function flowSnapshot() {
     // window w covers the current (partial) second and the w-1 seconds before it
     while (si < secs.length && secs[si] > nowSec - w) {
       for (const [mint, e] of flowBuckets.get(secs[si])) {
+        if (!originOk(pumpOnly, mint)) continue;
         let a = acc.get(mint);
         if (!a) acc.set(mint, (a = { mint, in: 0, out: 0, buys: 0, sells: 0, amm: false }));
         a.in += e.b; a.out += e.s; a.buys += e.nb; a.sells += e.ns; a.amm ||= e.amm;
@@ -326,7 +343,7 @@ function flowSnapshot() {
     rows.forEach((r) => shown.add(r.mint));
     windows[w] = { coins: all.length, in: +tot.in.toFixed(4), out: +tot.out.toFixed(4), rin: +real[w].in.toFixed(4), rout: +real[w].out.toFixed(4), realCoins: real[w].map.size, trades: tot.trades, covered: Math.min(w, Math.floor((now - stats.since) / 1000)), rows };
   }
-  return { now, status: statusInfo(), windows, meta: metaForTop(shown) };
+  return { now, status: statusInfo(), windows, meta: metaForTop(shown), pumpOnly };
 }
 
 function statusInfo() {
@@ -387,6 +404,74 @@ setInterval(async () => {
 }, 300);
 
 // Names, symbols and images via Helius DAS (getAssetBatch), only for coins that make a top list.
+// ---------------------------------------------------------------- pump.fun origin
+// Was the coin created on pump.fun? pump.fun creates a bonding-curve account for every coin it
+// launches (PDA ["bonding-curve", mint] of the pump.fun program) and the account stays after the
+// coin graduates to PumpSwap. Coins launched elsewhere that trade in a PumpSwap pool have none.
+// (The mint's "pump" suffix is not reliable: some pump.fun coins don't have it.) A trade on the
+// curve settles it right away; PumpSwap-only coins are checked in batches of 100, once a second.
+const pumpMade = new Map(); // mint -> true (made on pump.fun) | false; missing = not checked yet
+const originQueue = new Set();
+let originBusy = false;
+
+const B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+function b58decode(s) {
+  let n = 0n;
+  for (const c of s) n = n * 58n + BigInt(B58.indexOf(c));
+  const out = [];
+  while (n > 0n) { out.unshift(Number(n & 255n)); n >>= 8n; }
+  for (const c of s) { if (c !== "1") break; out.unshift(0); }
+  while (out.length < 32) out.unshift(0);
+  return Buffer.from(out);
+}
+// ed25519: is this 32-byte string a point on the curve? (a PDA must not be)
+const ED_P = 2n ** 255n - 19n;
+const edMod = (a) => ((a % ED_P) + ED_P) % ED_P;
+function edPow(b, e) { let r = 1n; b = edMod(b); while (e > 0n) { if (e & 1n) r = (r * b) % ED_P; b = (b * b) % ED_P; e >>= 1n; } return r; }
+const ED_D = edMod(-121665n * edPow(121666n, ED_P - 2n));
+function onCurve(bytes) {
+  const b = Buffer.from(bytes);
+  const sign = b[31] >> 7;
+  b[31] &= 0x7f;
+  const y = BigInt("0x" + b.reverse().toString("hex"));
+  if (y >= ED_P) return false;
+  const y2 = (y * y) % ED_P;
+  const x2 = edMod((y2 - 1n) * edPow(ED_D * y2 + 1n, ED_P - 2n));
+  if (x2 === 0n) return sign === 0;
+  return edPow(x2, (ED_P - 1n) / 2n) === 1n; // x² has a square root
+}
+function findPda(seeds, programId) {
+  const prog = b58decode(programId);
+  for (let bump = 255; bump >= 0; bump--) {
+    const h = createHash("sha256").update(Buffer.concat([...seeds, Buffer.from([bump]), prog, Buffer.from("ProgramDerivedAddress")])).digest();
+    if (!onCurve(h)) return b58(h);
+  }
+  return null;
+}
+const bondingCurveOf = (mint) => findPda([Buffer.from("bonding-curve"), b58decode(mint)], PUMP_FUN);
+
+setInterval(async () => {
+  if (originBusy || originQueue.size === 0) return;
+  originBusy = true;
+  const mints = [...originQueue].filter((m) => !pumpMade.has(m)).slice(0, 100);
+  const curves = mints.map(bondingCurveOf);
+  try {
+    if (mints.length) {
+      const res = await rpc("getMultipleAccounts", [curves, { encoding: "base64", dataSlice: { offset: 0, length: 0 } }]);
+      res.value.forEach((acc, i) => pumpMade.set(mints[i], acc?.owner === PUMP_FUN));
+    }
+    for (const m of originQueue) if (pumpMade.has(m)) originQueue.delete(m);
+    if (pumpMade.size > 150_000) for (const k of [...pumpMade.keys()].slice(0, 20_000)) pumpMade.delete(k);
+  } catch (e) {
+    console.error("[rpc] pump.fun origin lookup failed:", e.message, e.cause?.code || e.cause?.message || "");
+  } finally {
+    originBusy = false;
+  }
+}, 1000);
+
+// filter for the board and flow map: true = only coins made on pump.fun (unchecked ones wait)
+const originOk = (pumpOnly, mint) => !pumpOnly || pumpMade.get(mint) === true;
+
 let metaBusy = false;
 setInterval(async () => {
   if (metaBusy || metaQueue.size === 0) return;
@@ -418,7 +503,13 @@ setInterval(async () => {
 
 // ---------------------------------------------------------------- aggregation
 
-function snapshot() {
+// pumpOnly: only coins created on pump.fun (the board's "Made on pump.fun" switch)
+// opp: the board's "Opportunity" filter (implies pumpOnly): only coins whose market cap is down
+// over the last 5 minutes and that had OPP_MIN_TX+ transactions and OPP_MIN_TRADERS+ traders in
+// the last 60s. KPIs and the timeline still cover every pump.fun coin; only the rows are filtered.
+const boardMode = (pumpOnly, opp) => (opp ? "opp" : pumpOnly ? "pump" : "all");
+function snapshot(pumpOnly = false, opp = false) {
+  if (opp) pumpOnly = true;
   const now = Date.now();
   // prune
   let cut = 0;
@@ -433,6 +524,7 @@ function snapshot() {
 
   for (let i = trades.length - 1; i >= 0; i--) {
     const tr = trades[i];
+    if (!originOk(pumpOnly, tr.mint)) continue;
     const age = now - tr.t;
     const sec = Math.floor(age / 1000);
     if (sec < 60) totalSigs[59 - sec].add(tr.sig);
@@ -458,27 +550,41 @@ function snapshot() {
     });
   }
 
+  // Opportunity filter: active over the last 60s first (cheap), then the 5 minute change
+  let opp5 = null;
+  if (opp) {
+    opp5 = new Map(); // mint -> 5m market cap change
+    for (const c of perWindow[WINDOWS.indexOf(60)].values()) {
+      if (c.sigs.size < OPP_MIN_TX || c.traders.size < OPP_MIN_TRADERS) continue;
+      const v = mcChangeOf(c.mint)?.chg[5];
+      if (v != null && v < 0) opp5.set(c.mint, v);
+    }
+  }
+
   const windows = {};
   const shown = new Set();
   WINDOWS.forEach((w, wi) => {
     const all = [...perWindow[wi].values()]
+      .filter((c) => !opp5 || opp5.has(c.mint))
       .map((c) => ({ mint: c.mint, tx: c.sigs.size, buys: c.buySigs.size, sells: c.sellSigs.size, traders: c.traders.size, sol: +c.sol.toFixed(6), realSol: +c.realSol.toFixed(6), clsSol: +c.clsSol.toFixed(6), realTx: c.realTx, venue: c.venues.has("pumpswap") ? "pumpswap" : "pump" }));
     const rows = [...all].sort((a, b) => b.tx - a.tx || b.sol - a.sol).slice(0, TOP_N);
     const rowsReal = [...all].sort((a, b) => b.realTx - a.realTx || b.realSol - a.realSol).slice(0, TOP_N);
     rows.forEach((r) => shown.add(r.mint));
     rowsReal.forEach((r) => shown.add(r.mint));
-    windows[w] = { coins: perWindow[wi].size, tx: new Set(trades.filter((t) => now - t.t < w * 1000).map((t) => t.sig)).size, realTx: all.reduce((s, r) => s + r.realTx, 0), rows, rowsReal };
+    windows[w] = { coins: perWindow[wi].size, tx: new Set(trades.filter((t) => now - t.t < w * 1000 && originOk(pumpOnly, t.mint)).map((t) => t.sig)).size, realTx: all.reduce((s, r) => s + r.realTx, 0), rows, rowsReal };
   });
 
   const metaOut = metaForTop(shown);
-  const risk = {};
+  const risk = {}, mcChg = {};
   for (const mint of shown) {
     const s = sparkSigs.get(mint);
     if (s) spark.set(mint, s.map((x) => x.size));
     risk[mint] = riskOf(mint);
+    mcChg[mint] = mcChangeOf(mint);
   }
   // background holder fetches: coins steady over 30s first, then the faster windows
-  boardMints = [...new Set([30, 60, 5, 1].flatMap((w) => [...windows[w].rows, ...windows[w].rowsReal].map((r) => r.mint)))];
+  boardMintsBy[boardMode(pumpOnly, opp)] = [...new Set([30, 60, 5, 1].flatMap((w) => [...windows[w].rows, ...windows[w].rowsReal].map((r) => r.mint)))];
+  boardMints = [...new Set([...boardMintsBy.opp, ...boardMintsBy.pump, ...boardMintsBy.all])];
 
   return {
     now,
@@ -488,7 +594,16 @@ function snapshot() {
     spark: Object.fromEntries(spark),
     meta: metaOut,
     risk,
+    mcChg,
     gmgnPaused: Math.max(0, Math.ceil((gmgnState.pausedUntil - now) / 1000)),
+    pumpOnly,
+    mode: boardMode(pumpOnly, opp),
+    opp: opp5 && {
+      n: opp5.size, // coins that pass, before the per-window top 25
+      minTx: OPP_MIN_TX,
+      minTraders: OPP_MIN_TRADERS,
+      warmIn: mcLocal(5, now) ? 0 : Math.ceil((5 * 60_000 - (now - stats.since)) / 1000), // s until our own 5m change works
+    },
   };
 }
 
@@ -500,12 +615,17 @@ setInterval(() => { stats.msgRate = stats.msgs - lastMsgs; lastMsgs = stats.msgs
 const clients = new Set();
 setInterval(() => {
   if (clients.size === 0) return;
-  const snap = snapshot();
-  const payload = `data: ${JSON.stringify(snap)}\n\n`;
-  for (const res of clients) res.write(payload);
+  for (const mode of new Set([...clients].map((res) => res.mode))) {
+    const payload = `data: ${JSON.stringify(snapshot(mode !== "all", mode === "opp"))}\n\n`;
+    for (const res of clients) if (res.mode === mode) res.write(payload);
+  }
 }, TICK_MS);
 // keep pruning even with no browser open
-setInterval(() => { if (clients.size === 0) snapshot(); pruneFlow(Math.floor(Date.now() / 1000)); }, 5000);
+setInterval(() => {
+  if (clients.size === 0) snapshot();
+  for (const k of ["all", "pump", "opp"]) if (![...clients].some((res) => res.mode === k)) boardMintsBy[k] = [];
+  pruneFlow(Math.floor(Date.now() / 1000));
+}, 5000);
 
 // Flow map stream: new trades every tick (the map animates them), flow totals every second.
 const flowClients = new Set();
@@ -522,10 +642,13 @@ setInterval(() => {
     x.net += tr.buy ? tr.sol : -tr.sol;
   }
   const fresh = [...perTx.values()].filter((x) => Math.abs(x.net) > 1e-6).map((x) => ({ t: x.t, mint: x.mint, buy: x.net > 0, sol: +Math.abs(x.net).toFixed(6) }));
-  const msg = flowTick++ % 2 === 0 ? flowSnapshot() : { now: Date.now(), status: statusInfo(), meta: {} };
-  msg.trades = fresh;
-  const payload = `data: ${JSON.stringify(msg)}\n\n`;
-  for (const res of flowClients) res.write(payload);
+  const full = flowTick++ % 2 === 0;
+  for (const pumpOnly of new Set([...flowClients].map((res) => res.pumpOnly))) {
+    const msg = full ? flowSnapshot(pumpOnly) : { now: Date.now(), status: statusInfo(), meta: {} };
+    msg.trades = pumpOnly ? fresh.filter((x) => originOk(true, x.mint)) : fresh;
+    const payload = `data: ${JSON.stringify(msg)}\n\n`;
+    for (const res of flowClients) if (res.pumpOnly === pumpOnly) res.write(payload);
+  }
 }, FLOW_TICK_MS);
 
 // ---------------------------------------------------------------- flow vs market (token pages)
@@ -689,7 +812,7 @@ async function refreshSolUsd() {
   } catch (e) { console.error("[gmgn] SOL price:", e.message); }
 }
 refreshSolUsd();
-setInterval(() => { if ([...tokenWatch.values()].some((w) => w.clients.size)) refreshSolUsd(); }, 60_000);
+setInterval(() => { if (clients.size || [...tokenWatch.values()].some((w) => w.clients.size)) refreshSolUsd(); }, 60_000);
 
 setInterval(() => {
   const now = Date.now();
@@ -898,6 +1021,7 @@ const INSIDER_TAGS = ["dev_team", "dev", "creator", "bundler", "sniper", "rat_tr
 const riskCache = new Map(); // mint -> {at, r}
 const riskFail = new Map(); // mint -> time of the last failed holders fetch
 let boardMints = []; // coins on the board, most important first (set by snapshot())
+const boardMintsBy = { all: [], pump: [], opp: [] }; // ... per board mode; boardMints is all of them
 let lastBoardFetch = 0;
 
 setInterval(() => {
@@ -993,6 +1117,126 @@ function computeRisk(mint, now) {
     venue: res.venue,
     age: now - snap.at, // how old the holder list is
   };
+}
+
+// ---------------------------------------------------------------- market cap change on the board
+// Market cap change over the last 1, 5 and 60 minutes (the same as the price change: supply is
+// fixed). Measured on our own trades: the pool price now vs at the start of the window. When
+// our history doesn't reach that far back (the server started less than the window ago, or the
+// window is longer than HISTORY_MIN), the start price comes from GMGN's token info ("price at
+// the start of the 1m / 5m / 1h window"), fetched slowly in the background like the holders.
+const MC_WINDOWS = [1, 5, 60]; // minutes
+const MC_REF_EVERY_MS = 3000; // one GMGN token info call (1 point) every 3s at most
+const MC_REF_REFRESH_MS = 4 * 60_000; // the 1h number accepts a start price up to 6 min old
+const mcRef = new Map(); // mint -> {at, p: {1, 5, 60}} USD price at the start of each GMGN window
+const mcRefPending = new Set();
+const mcRefFail = new Map(); // mint -> time of the last failed fetch
+const mcChgCache = new Map(); // mint -> {at, r}
+let lastMcRefFetch = 0;
+
+// can our own trade history measure an m-minute window right now?
+function mcLocal(m, now) { return m * 60_000 <= HIST_MS && now - stats.since >= m * 60_000; }
+
+setInterval(() => {
+  const now = Date.now();
+  if (!clients.size || now - lastMcRefFetch < MC_REF_EVERY_MS) return;
+  if (MC_WINDOWS.every((m) => mcLocal(m, now))) return; // nothing needs GMGN (HISTORY_MIN >= 60, up 1h+)
+  if (now < gmgnState.pausedUntil || gmgnState.next - now > 1000) return; // GMGN busy
+  // the coin with the oldest start price (never fetched first, then board order), so lower
+  // ranked coins don't starve while the top ones come due again
+  let due = null, dueAt = Infinity;
+  for (const m of boardMints) {
+    const at = mcRef.get(m)?.at || 0;
+    if (mcRefPending.has(m) || now - at < MC_REF_REFRESH_MS || now - (mcRefFail.get(m) || 0) < 2 * 60_000) continue;
+    if (at < dueAt) { due = m; dueAt = at; }
+  }
+  if (!due) return;
+  lastMcRefFetch = now;
+  mcRefPending.add(due);
+  gmgn("/v1/token/info", { chain: "sol", address: due })
+    .then((d) => {
+      const pr = d?.price || {};
+      const num = (v) => (Number(v) > 0 ? Number(v) : null);
+      const born = (Number(d?.creation_timestamp) || Number(d?.open_timestamp) || 0) * 1000 || null;
+      mcRef.set(due, { at: Date.now(), born, p: { 1: num(pr.price_1m), 5: num(pr.price_5m), 60: num(pr.price_1h) } });
+      if (mcRef.size > 500) mcRef.delete(mcRef.keys().next().value);
+    })
+    .catch(() => {
+      mcRefFail.set(due, Date.now());
+      if (mcRefFail.size > 500) mcRefFail.delete(mcRefFail.keys().next().value);
+    })
+    .finally(() => mcRefPending.delete(due));
+}, 1000);
+
+// index of the last trade at or before t (history is in arrival order), -1 if none
+function histIndexAt(h, t) {
+  let lo = 0, hi = h.length - 1, ans = -1;
+  while (lo <= hi) { const mid = (lo + hi) >> 1; if (h[mid].t <= t) { ans = mid; lo = mid + 1; } else hi = mid - 1; }
+  return ans;
+}
+// pool price (SOL per raw token) right after the last trade at or before t
+function poolPriceAt(h, t) {
+  for (let i = histIndexAt(h, t); i >= 0; i--) if (h[i].rs > 0 && h[i].rt > 0) return h[i].rs / h[i].rt;
+  return null;
+}
+
+function mcChangeOf(mint) {
+  const now = Date.now();
+  const c = mcChgCache.get(mint);
+  if (c && now - c.at < 1000) return c.r;
+  const r = computeMcChange(mint, now);
+  mcChgCache.set(mint, { at: now, r });
+  if (mcChgCache.size > 300) mcChgCache.delete(mcChgCache.keys().next().value);
+  return r;
+}
+
+function computeMcChange(mint, now) {
+  const h = hist.get(mint) || [];
+  const p = poolPriceAt(h, now);
+  if (!p) return null;
+  const m = meta.get(mint);
+  const unitUsd = gmgnState.solUsd ? 10 ** (m?.decimals ?? 6) * gmgnState.solUsd : null; // raw SOL price -> USD per token
+  const ref = mcRef.get(mint);
+  const first = firstSeen.get(mint);
+  const chg = {}, src = {};
+  for (const w of MC_WINDOWS) {
+    chg[w] = null;
+    const t0 = now - w * 60_000;
+    if (mcLocal(w, now)) {
+      // start price: the pool right after the last trade before the window; if the coin had no
+      // trade since then (new or quiet coin), the price of its first trade we saw
+      let p0 = poolPriceAt(h, t0);
+      if (!p0) { const f = h.find((tr) => tr.sol >= 0.0001 && tr.tok > 0); p0 = f ? f.sol / f.tok : null; }
+      if (p0) { chg[w] = +(p / p0 - 1).toFixed(4); src[w] = "live"; }
+    } else if (ref?.born > t0) {
+      // younger than the window: GMGN's start price is junk then (about 1e-10 USD), so measure
+      // from its launch, if we saw its first trade
+      if (first && first.t - ref.born < 60_000) { chg[w] = +(p / first.p - 1).toFixed(4); src[w] = "launch"; }
+    } else if (ref?.p[w] && unitUsd && now - ref.at <= Math.max(20_000, w * 6_000)) {
+      // GMGN's window started (now - ref age) ago, so allow ref age up to 10% of the window.
+      // Over 1000x means the junk start price of a coin younger than the window: skip it.
+      const x = (p * unitUsd) / ref.p[w];
+      if (x < 1000) { chg[w] = +(x - 1).toFixed(4); src[w] = "gmgn"; }
+    }
+  }
+  const sup = m?.supply || 1e9;
+  return {
+    chg, src,
+    mc: unitUsd ? Math.round(p * unitUsd * sup) : null,
+    age: ref?.born ? now - ref.born : null, // coin age, from GMGN
+  };
+}
+
+// mint -> made on pump.fun (true / false) for the last 500 alerts' coins; unchecked ones are
+// queued for the bonding-curve check and sent once known
+function alertOrigins() {
+  const out = {};
+  for (const a of alerts.slice(-500)) {
+    const v = pumpMade.get(a.mint);
+    if (v === undefined) originQueue.add(a.mint);
+    else out[a.mint] = v;
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------- real-flow alerts (screener)
@@ -1233,14 +1477,15 @@ setInterval(() => {
 
 function pushAlerts(list) {
   if (!alertClients.size) return;
-  const payload = `data: ${JSON.stringify({ alerts: list, meta: metaForTop(new Set(list.map((a) => a.mint))) })}\n\n`;
+  const origin = Object.fromEntries(list.filter((a) => pumpMade.has(a.mint)).map((a) => [a.mint, pumpMade.get(a.mint)]));
+  const payload = `data: ${JSON.stringify({ alerts: list, meta: metaForTop(new Set(list.map((a) => a.mint))), origin })}\n\n`;
   for (const res of alertClients) res.write(payload);
 }
 // symbols arrive a moment after an alert: send meta for recent alerts every few seconds
 setInterval(() => {
   if (!alertClients.size) return;
   const recent = alerts.slice(-50).map((a) => a.mint);
-  const payload = `data: ${JSON.stringify({ meta: metaForTop(new Set(recent)) })}\n\n`;
+  const payload = `data: ${JSON.stringify({ meta: metaForTop(new Set(recent)), origin: alertOrigins() })}\n\n`;
   for (const res of alertClients) res.write(payload);
 }, 3000);
 
@@ -1251,6 +1496,8 @@ http
     if (url.pathname === "/stream") {
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
       res.write("retry: 2000\n\n");
+      // ?filter=opp: the Opportunity filter (pump.fun coins only, whatever the origin switch says)
+      res.mode = url.searchParams.get("filter") === "opp" ? "opp" : url.searchParams.get("origin") === "pump" ? "pump" : "all";
       clients.add(res);
       req.on("close", () => clients.delete(res));
       return;
@@ -1259,7 +1506,7 @@ http
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
       res.write("retry: 2000\n\n");
       const recent = alerts.slice(-500);
-      res.write(`event: init\ndata: ${JSON.stringify({ alerts: recent, meta: metaForTop(new Set(recent.map((a) => a.mint))), rules: SCREEN })}\n\n`);
+      res.write(`event: init\ndata: ${JSON.stringify({ alerts: recent, meta: metaForTop(new Set(recent.map((a) => a.mint))), origin: alertOrigins(), rules: SCREEN })}\n\n`);
       alertClients.add(res);
       req.on("close", () => alertClients.delete(res));
       return;
@@ -1267,7 +1514,8 @@ http
     if (url.pathname === "/flow-stream") {
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
       res.write("retry: 2000\n\n");
-      res.write(`data: ${JSON.stringify({ ...flowSnapshot(), trades: [] })}\n\n`);
+      res.pumpOnly = url.searchParams.get("origin") === "pump";
+      res.write(`data: ${JSON.stringify({ ...flowSnapshot(res.pumpOnly), trades: [] })}\n\n`);
       flowClients.add(res);
       req.on("close", () => flowClients.delete(res));
       return;

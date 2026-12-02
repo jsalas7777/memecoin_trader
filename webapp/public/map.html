@@ -39,6 +39,10 @@
         <button role="radio" data-v="all" aria-checked="true" title="All SOL flow (bot round trips already netted)">All flow</button>
         <button role="radio" data-v="real" aria-checked="false" title="Only real flow: dust, wash wallets, sandwiches and bundles removed too">Real only</button>
       </div>
+      <div class="seg" role="radiogroup" aria-label="Coins shown by origin" id="origin">
+        <button role="radio" data-v="all" aria-checked="true" title="Every coin traded on pump.fun or PumpSwap">All coins</button>
+        <button role="radio" data-v="pump" aria-checked="false" title="Only coins created on pump.fun (still on the bonding curve or graduated to PumpSwap). Hides coins launched elsewhere that trade in a PumpSwap pool.">Made on pump.fun</button>
+      </div>
       <div class="seg" role="radiogroup" aria-label="River width scale" id="scale">
         <button role="radio" data-v="linear" aria-checked="true" title="Width proportional to SOL">Linear</button>
         <button role="radio" data-v="sqrt" aria-checked="false" title="Square-root width: small flows stay visible">√</button>

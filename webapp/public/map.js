@@ -123,6 +123,15 @@ radio("sort", "data-v", (v) => (sortBy = v), true);
 radio("topn", "data-v", (v) => (topN = Number(v)));
 radio("scale", "data-v", (v) => (scaleMode = v));
 radio("real", "data-v", (v) => (realMode = v === "real"), true);
+// only coins created on pump.fun: the server filters, so reconnect (shared with the board)
+let pumpOnly = localStorage.getItem("originFilter") === "pump";
+for (const x of $("origin").children) x.setAttribute("aria-checked", String((x.dataset.v === "pump") === pumpOnly));
+radio("origin", "data-v", (v) => {
+  if ((v === "pump") === pumpOnly) return;
+  pumpOnly = v === "pump";
+  localStorage.setItem("originFilter", v);
+  connect();
+}, true);
 const togglePause = () => {
   paused = !paused;
   $("pause").setAttribute("aria-pressed", String(paused));
@@ -140,10 +149,13 @@ new ResizeObserver(() => {
 }).observe(wrap);
 
 // ---------------------------------------------------------------- stream
+let es;
 function connect() {
-  const es = new EventSource("/flow-stream");
+  es?.close();
+  es = new EventSource(pumpOnly ? "/flow-stream?origin=pump" : "/flow-stream");
   es.onmessage = (m) => {
     const msg = JSON.parse(m.data);
+    if (msg.windows && !!msg.pumpOnly !== pumpOnly) return; // from before the switch
     Object.assign(metaCache, msg.meta || {});
     if (msg.status) renderStatus(msg.status);
     if (msg.windows && !paused) {

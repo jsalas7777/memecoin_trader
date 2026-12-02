@@ -5,6 +5,12 @@ const tip = $("tip");
 
 let windowSec = 1;
 let rankReal = false; // rank by real transactions (bots removed) instead of all transactions
+// only coins created on pump.fun (the server filters; shared with the flow map and alerts.js)
+let pumpOnly = localStorage.getItem("originFilter") === "pump";
+// Opportunity filter: pump.fun coins that already dumped (market cap down over 5 minutes) but still
+// trade a lot. The server filters (it implies "Made on pump.fun"); remembered across reloads.
+let oppOn = localStorage.getItem("boardFilter") === "opp";
+const boardMode = () => (oppOn ? "opp" : pumpOnly ? "pump" : "all");
 let paused = false;
 let last = null;
 const rowEls = new Map(); // mint -> element
@@ -33,15 +39,43 @@ $("rank").addEventListener("click", (e) => {
   $("thTx").textContent = rankReal ? "Real tx" : "Tx";
   if (last) render(last);
 });
+for (const x of $("origin").children) x.setAttribute("aria-checked", String((x.dataset.v === "pump") === pumpOnly));
+$("origin").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-v]");
+  if (!b || (b.dataset.v === "pump") === pumpOnly) return;
+  pumpOnly = b.dataset.v === "pump";
+  localStorage.setItem("originFilter", pumpOnly ? "pump" : "all");
+  for (const x of $("origin").children) x.setAttribute("aria-checked", String(x === b));
+  connect(); // the server ranks the filtered coins, so reconnect with the new filter
+  window.dispatchEvent(new Event("originchange"));
+});
+const syncOpp = () => {
+  $("opp").setAttribute("aria-pressed", String(oppOn));
+  $("origin").classList.toggle("locked", oppOn); // the filter always uses pump.fun coins
+  $("origin").title = oppOn ? "The Opportunity filter only shows coins made on pump.fun" : "";
+  $("oppNote").hidden = !oppOn;
+  $("empty").textContent = "Waiting for trades…";
+};
+syncOpp();
+$("opp").addEventListener("click", () => {
+  oppOn = !oppOn;
+  localStorage.setItem("boardFilter", oppOn ? "opp" : "all");
+  syncOpp();
+  rowsEl.replaceChildren(); rowEls.clear(); // don't animate from the other list
+  connect();
+});
 document.addEventListener("keydown", (e) => {
   if (e.code === "Space" && e.target === document.body) { e.preventDefault(); togglePause(); }
 });
 
 // ---------------------------------------------------------------- stream
+let es;
 function connect() {
-  const es = new EventSource("/stream");
+  es?.close();
+  es = new EventSource(oppOn ? "/stream?filter=opp" : pumpOnly ? "/stream?origin=pump" : "/stream");
   es.onmessage = (m) => {
     const snap = JSON.parse(m.data);
+    if ((snap.mode || (snap.pumpOnly ? "pump" : "all")) !== boardMode()) return; // from before the switch
     Object.assign(metaCache, snap.meta);
     last = snap;
     renderStatus(snap.status);
@@ -74,6 +108,7 @@ function render(snap) {
   if (top) { kTop.href = tokenUrl(top.mint); kTop.target = "_blank"; } else kTop.removeAttribute("href");
 
   renderTimeline(snap.totals);
+  renderOpp(snap.opp, w.rows.length);
 
   $("empty").hidden = w.rows.length > 0;
   rowsEl.style.height = `${w.rows.length * ROW_H}px`;
@@ -127,12 +162,32 @@ function render(snap) {
     const lvl = riskLevel(risk);
     dp.textContent = risk?.top10 ? `${Math.round(risk.top10.drop * 100)}%` : risk?.wait === "failed" ? "?" : "…";
     dp.className = `dump ${lvl || "wait"}`;
+    const mc = snap.mcChg?.[r.mint];
+    el._mc = mc;
+    for (const w of [1, 5, 60]) {
+      const c = el.querySelector(`.c${w}`), v = mc?.chg[w];
+      c.textContent = v == null ? "…" : fmtChg(v);
+      c.className = `chg c${w} ${v == null ? "wait" : v > 0.0005 ? "up" : v < -0.0005 ? "down" : ""} ${mc?.src[w] === "gmgn" ? "gmgn" : ""}`;
+    }
     drawSpark(el.querySelector(".spark"), snap.spark[r.mint] || []);
   });
 
   for (const [mint, el] of rowEls) {
     if (!live.has(mint)) { el.remove(); rowEls.delete(mint); }
   }
+}
+
+// the Opportunity filter's rule, how many coins pass it, and why the list may be empty
+function renderOpp(o, shown) {
+  if (!oppOn || !o) return;
+  const rule = `Made on pump.fun · <b>MC 5m below 0</b> · at least <b>${fmtInt(o.minTx)} tx</b> and <b>${fmtInt(o.minTraders)} traders</b> in the last 60s`;
+  const warm = o.warmIn > 0 ? ` · 5m change needs 5 min of server history (<b>${Math.ceil(o.warmIn / 60)} min</b> left)` : "";
+  // the list is capped at the top 25, so only a short list means some matches didn't trade
+  const quiet = o.n > shown && shown < 25 ? ` (${o.n - shown} quiet in the last ${windowSec}s; try a longer window)` : "";
+  $("oppNote").innerHTML = `${rule}${warm} · <b>${fmtInt(o.n)}</b> match${quiet}`;
+  $("empty").textContent = o.warmIn > 0 ? "Warming up: the 5 minute market cap change isn't ready yet."
+    : o.n ? `The ${o.n === 1 ? "match" : `${o.n} matches`} had no trades in the last ${windowSec}s.`
+    : "No pump.fun coin is down over 5 minutes with this much activity right now.";
 }
 
 function makeRow(mint) {
@@ -153,6 +208,7 @@ function makeRow(mint) {
     <span class="v sol"></span>
     <span class="real" title="Share of this coin's SOL volume that is real demand, not bots (round trips, dust, wash wallets, sandwiches, bundles)"></span>
     <span class="dump"></span>
+    <span class="chg c1"></span><span class="chg c5"></span><span class="chg c60"></span>
     <svg class="spark" viewBox="0 0 128 28" preserveAspectRatio="none" aria-hidden="true"><path></path><circle r="2"></circle></svg>`;
   el.querySelector("img").onerror = function () { this.hidden = true; el.querySelector(".ph").hidden = false; };
   // Clicking anywhere on the row opens the coin's page in a new tab (the name link does too).
@@ -160,7 +216,7 @@ function makeRow(mint) {
     if (e.target.closest("a")) return;
     openToken(mint);
   });
-  el.addEventListener("mousemove", (e) => showRowTip(e, el._data, el._risk));
+  el.addEventListener("mousemove", (e) => showRowTip(e, el._data, el._risk, el._mc));
   el.addEventListener("mouseleave", hideTip);
   return el;
 }
@@ -200,7 +256,7 @@ function renderTimeline(totals) {
 }
 
 // ---------------------------------------------------------------- tooltip
-function showRowTip(e, r, risk) {
+function showRowTip(e, r, risk, mc) {
   if (!r) return;
   const m = metaCache[r.mint];
   const pct = r.tx ? Math.round((r.buys / (r.buys + r.sells || 1)) * 100) : 0;
@@ -213,6 +269,7 @@ function showRowTip(e, r, risk) {
     <div class="line"><span class="k">Unique traders</span><span>${fmtInt(r.traders)}</span></div>
     <div class="line"><span class="k">SOL volume</span><span>${fmtSol(r.sol)}</span></div>
     <div class="line"><span class="k">Real flow</span><span>${realPctOf(r) === undefined ? "no SOL volume" : realPctOf(r) == null ? "classifying…" : `${Math.round(realPctOf(r) * 100)}% of SOL · ${fmtInt(r.realTx)} real tx`}</span></div>
+    ${mcTip(mc)}
     ${riskTip(risk)}
     <div class="k" style="margin-top:6px">Window: last ${windowSec}s · click: the coin's page in a new tab</div>`);
 }
@@ -264,6 +321,26 @@ function riskTip(r) {
     <div class="line"><span class="k">Top holder</span><span>${pc(r.top1)} of supply</span></div>
     <div class="line"><span class="k">Absorbed by real buying in</span><span>${r.mins == null ? "∞ (no real buying)" : `${r.mins} min`} <span class="k">· ${fmtSol(r.rate)} SOL/min</span></span></div>
     <div class="k" style="font-size:11px">Holders from GMGN, ${Math.round(r.age / 1000)}s old, kept live with trades since</div>`;
+}
+// Market cap change (= price change, supply is fixed): live from our own trades, or from GMGN
+// (dotted underline) for windows our trade history doesn't cover yet.
+function fmtChg(v) {
+  if (v >= 9) return `${(1 + v).toFixed(v >= 99 ? 0 : 1)}x`;
+  const p = v * 100, a = Math.abs(p);
+  return `${p > 0 ? "+" : p < 0 ? "−" : ""}${a < 10 ? a.toFixed(1) : Math.round(a)}%`;
+}
+function mcTip(mc) {
+  const head = `<div class="k" style="margin-top:8px">Market cap change</div>`;
+  if (!mc) return `${head}<div class="k">waiting for a trade to read the pool</div>`;
+  const now = mc.mc ? `<div class="line"><span class="k">Market cap now</span><span>$${fmtCompact(mc.mc)}</span></div>` : "";
+  const line = (w, label) => {
+    const v = mc.chg[w];
+    const how = mc.src[w] === "gmgn" ? ` <span class="k">· GMGN start price</span>` : mc.src[w] === "launch" ? ` <span class="k">· since launch</span>` : "";
+    const why = mc.age != null && mc.age < w * 60_000 ? "younger than this; launched before the server started"
+      : w === 60 ? "loading the start price from GMGN" : "not enough history yet";
+    return `<div class="line"><span class="k">${label}</span><span>${v == null ? `<span class="k">${why}</span>` : `<b>${fmtChg(v)}</b>${how}`}</span></div>`;
+  };
+  return `${head}${now}${line(1, "1 min")}${line(5, "5 min")}${line(60, "1 hour")}`;
 }
 function fmtCompact(n) { return n >= 1e9 ? `${(n / 1e9).toFixed(2)}B` : n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}K` : n.toFixed(0); }
 function name(mint) {

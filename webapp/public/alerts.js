@@ -7,6 +7,10 @@
   const list = [];
   const byId = new Map();
   const rowEls = new Map();
+  const origin = {}; // mint -> made on pump.fun (from the server's bonding-curve check)
+  // the board's "Made on pump.fun" switch (app.js pumpOnly): hide other coins' alerts
+  const visible = (a) => !pumpOnly || origin[a.mint] === true;
+  window.addEventListener("originchange", () => render());
   let ready = false;
   let sound = localStorage.getItem("alSound") === "1";
   let notify = localStorage.getItem("alNotify") === "1" && "Notification" in window && Notification.permission === "granted";
@@ -54,6 +58,7 @@
     es.addEventListener("init", (m) => {
       const d = JSON.parse(m.data);
       Object.assign(metaCache, d.meta || {});
+      Object.assign(origin, d.origin || {});
       list.length = 0; byId.clear(); rowEls.clear(); $("alList").replaceChildren();
       for (const a of d.alerts) upsert(a, false);
       if (d.rules) {
@@ -67,6 +72,7 @@
     es.onmessage = (m) => {
       const d = JSON.parse(m.data);
       Object.assign(metaCache, d.meta || {});
+      Object.assign(origin, d.origin || {});
       for (const a of d.alerts || []) upsert(a, ready);
       render();
     };
@@ -78,7 +84,7 @@
     if (isNew) {
       list.push(a);
       list.sort((x, y) => y.t - x.t);
-      if (live) announce(a);
+      if (live && visible(a)) announce(a);
     } else {
       const i = list.findIndex((x) => x.id === a.id);
       if (i >= 0) list[i] = a;
@@ -100,8 +106,12 @@
   // ---------------------------------------------------------------- render
   function render() {
     const el = $("alList");
-    $("alEmpty").hidden = list.length > 0;
-    const shown = list.slice(0, 300);
+    const vis = list.filter(visible);
+    $("alEmpty").hidden = vis.length > 0;
+    $("alEmpty").textContent = pumpOnly
+      ? "No alerts for coins made on pump.fun yet."
+      : "No alerts yet. They appear here the moment a coin's real buying takes off.";
+    const shown = vis.slice(0, 300);
     shown.forEach((a, i) => {
       let row = rowEls.get(a.id);
       if (!row) {
@@ -110,11 +120,12 @@
         const next = el.children[i];
         next ? el.insertBefore(row, next) : el.appendChild(row);
       }
+      if (el.children[i] !== row) el.insertBefore(row, el.children[i] || null); // order changes with the filter
       fillRow(row, a);
       if (a._fresh) { row.classList.remove("new"); void row.offsetWidth; row.classList.add("new"); a._fresh = false; }
     });
     for (const [id, row] of rowEls) if (!shown.some((a) => a.id === id)) { row.remove(); rowEls.delete(id); }
-    renderSummary();
+    renderSummary(vis);
   }
 
   function makeRow(a) {
@@ -174,7 +185,7 @@
   }
 
   // ---------------------------------------------------------------- scorecard
-  function renderSummary() {
+  function renderSummary(list) {
     const scored = (m) => list.filter((a) => a.ret?.[m] != null);
     const avg = (arr) => (arr.length ? arr.reduce((s, v) => s + v, 0) / arr.length : null);
     const med = (arr) => { if (!arr.length) return null; const s = [...arr].sort((a, b) => a - b); return s[Math.floor(s.length / 2)]; };

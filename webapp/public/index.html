@@ -28,6 +28,11 @@
         <button role="radio" data-v="all" aria-checked="true" title="Rank by all transactions">All tx</button>
         <button role="radio" data-v="real" aria-checked="false" title="Rank by real transactions: bot round trips, dust, wash wallets, sandwiches and bundles removed">Real tx</button>
       </div>
+      <div class="seg" role="radiogroup" aria-label="Coins shown by origin" id="origin">
+        <button role="radio" data-v="all" aria-checked="true" title="Every coin traded on pump.fun or PumpSwap">All coins</button>
+        <button role="radio" data-v="pump" aria-checked="false" title="Only coins created on pump.fun (still on the bonding curve or graduated to PumpSwap). Hides coins launched elsewhere that trade in a PumpSwap pool.">Made on pump.fun</button>
+      </div>
+      <button class="opp" id="opp" aria-pressed="false" title="Opportunity filter: coins made on pump.fun that already dumped (market cap down over the last 5 minutes) but still have a lot of transactions and traders">Opportunity filter</button>
       <button class="pause" id="pause" aria-pressed="false" title="Freeze the list (space)">Pause</button>
       <div class="legend" aria-label="Legend">
         <span><i class="sw buy"></i>Buys</span>
@@ -71,8 +76,9 @@
       <section class="board" aria-label="Ranking">
         <div class="thead">
           <span>#</span><span>Coin</span><span>Transactions (buys | sells)</span>
-          <span class="num" id="thTx">Tx</span><span class="num">Traders</span><span class="num">SOL vol</span><span class="num" title="Share of SOL volume that is real, not bots">Real</span><span class="num" title="Dump risk: how far the market cap falls if the top 10 holders sell into the pool (the token page's dump simulator)">Dump</span><span class="spark-h">Tx/s · 30s</span>
+          <span class="num" id="thTx">Tx</span><span class="num">Traders</span><span class="num">SOL vol</span><span class="num" title="Share of SOL volume that is real, not bots">Real</span><span class="num" title="Dump risk: how far the market cap falls if the top 10 holders sell into the pool (the token page's dump simulator)">Dump</span><span class="num" title="Market cap change over the last 1 minute">MC 1m</span><span class="num" title="Market cap change over the last 5 minutes">5m</span><span class="num" title="Market cap change over the last hour">1h</span><span class="spark-h">Tx/s · 30s</span>
         </div>
+        <div class="opp-note" id="oppNote" hidden></div>
         <div class="rows" id="rows"></div>
         <p class="empty" id="empty" hidden>Waiting for trades…</p>
       </section>

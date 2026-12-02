@@ -79,7 +79,7 @@ h1 { font-size: 22px; margin: 0 0 4px; letter-spacing: -0.01em; }
 .timeline .b:hover { background: var(--buy); }
 
 .board { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
-.thead, .row { display: grid; grid-template-columns: 30px minmax(140px, 1.3fr) minmax(120px, 2.4fr) 48px 56px 64px 46px 54px 104px; gap: 10px; align-items: center; padding: 0 14px; }
+.thead, .row { display: grid; grid-template-columns: 30px minmax(140px, 1.3fr) minmax(120px, 2.4fr) 48px 56px 64px 46px 54px 52px 52px 52px 104px; gap: 10px; align-items: center; padding: 0 14px; }
 .thead { height: 36px; color: var(--text-secondary); font-size: 12px; border-bottom: 1px solid var(--border); }
 .num { text-align: right; }
 .rows { position: relative; }
@@ -146,8 +146,9 @@ h1 { font-size: 22px; margin: 0 0 4px; letter-spacing: -0.01em; }
 .ftr.big .fsol { font-weight: 700; }
 
 @media (max-width: 760px) {
-  .thead, .row { grid-template-columns: 26px minmax(100px, 1fr) minmax(50px, 1fr) 40px 44px 50px; }
-  .thead span:nth-child(5), .thead span:nth-child(6), .thead span:nth-child(9), .row > :nth-child(5), .row > :nth-child(6), .row > :nth-child(9) { display: none; }
+  .thead, .row { grid-template-columns: 26px minmax(100px, 1fr) minmax(50px, 1fr) 40px 44px 50px 50px; }
+  .thead span:nth-child(5), .thead span:nth-child(6), .thead span:nth-child(9), .thead span:nth-child(11), .thead span:nth-child(12),
+  .row > :nth-child(5), .row > :nth-child(6), .row > :nth-child(9), .row > :nth-child(11), .row > :nth-child(12) { display: none; }
 }
 
 /* page nav (board / flow map) */
@@ -168,6 +169,13 @@ h1 { font-size: 22px; margin: 0 0 4px; letter-spacing: -0.01em; }
 .dump.mid { color: #191919; background: var(--warning); }
 .dump.lo { color: var(--buy); background: color-mix(in srgb, var(--buy) 14%, transparent); }
 .dump.wait { opacity: .6; }
+
+/* market cap change (1m / 5m / 1h) on the board */
+.chg { justify-self: end; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--text-secondary); }
+.chg.up { color: var(--good); }
+.chg.down { color: var(--critical); }
+.chg.wait { font-weight: 400; opacity: .6; }
+.chg.gmgn { text-decoration: underline dotted; text-underline-offset: 3px; }
 
 /* real-flow alerts */
 .alerts { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; margin-bottom: 12px; overflow: hidden; }
@@ -200,3 +208,11 @@ h1 { font-size: 22px; margin: 0 0 4px; letter-spacing: -0.01em; }
   .al-row { grid-template-columns: 64px minmax(80px, 1fr) minmax(160px, 2fr) 62px 62px 62px; }
   .al-row > :nth-child(4), .al-row > :nth-child(5), .al-row > :nth-child(9), .al-row > :nth-child(10) { display: none; }
 }
+
+/* Opportunity filter: pump.fun coins already down over 5 minutes that still trade a lot */
+.opp { font: inherit; color: var(--text-primary); background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+.opp:hover { border-color: var(--good); }
+.opp[aria-pressed="true"] { background: var(--good); border-color: var(--good); color: #fff; }
+.seg.locked { opacity: 0.45; pointer-events: none; }
+.opp-note { padding: 8px 14px; font-size: 12px; color: var(--text-secondary); border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--good) 7%, transparent); }
+.opp-note b { color: var(--text-primary); }
