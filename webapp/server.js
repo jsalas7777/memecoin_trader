@@ -35,7 +35,7 @@ const HISTORY_MIN = Number(process.env.HISTORY_MIN || 30); // per-coin trade his
 // Board's "Opportunity" filter: coins made on pump.fun that already dumped (market cap down
 // over the last 5 minutes) but still trade a lot. Activity is measured over the last 60s.
 const OPP_MIN_TX = Number(process.env.OPP_MIN_TX || 50); // transactions in the last 60s
-const OPP_MIN_TRADERS = Number(process.env.OPP_MIN_TRADERS || 20); // unique traders in the last 60s
+const OPP_MIN_TRADERS = Number(process.env.OPP_MIN_TRADERS || 100); // unique traders in the last 60s
 // A coin stays on the list this long after it last matched (faded, with the reason), so a coin
 // that bounces above 0 or goes quiet for a moment doesn't vanish before you can look at it.
 const OPP_HOLD_MS = Number(process.env.OPP_HOLD_MIN || 3) * 60_000;
