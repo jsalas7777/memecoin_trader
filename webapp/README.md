@@ -48,18 +48,24 @@ Helius websocket (logsSubscribe)  ──>  server.js  ──SSE, 4×/s──>  b
   two. The mint's "pump" suffix is not used: some pump.fun coins don't have it. The server ranks
   the filtered coins (top 25, KPIs, timeline, flow totals), and the board's alert panel and its
   scorecard, sound and notifications follow the same switch.
-- **Opportunity filter** (remembered): shows only coins made on pump.fun that already dumped
-  but are still busy: market cap change over the last 5 minutes below 0, and at least
-  `OPP_MIN_TX` transactions (default 50) from at least `OPP_MIN_TRADERS` unique traders
-  (default 100) in the last 60s. The server applies it before ranking, so the list holds the
-  matches themselves (up to 50), not a filtered top 25. A coin that stops matching (5m back above
-  0, or activity drops) stays listed for `OPP_HOLD_MIN` minutes (default 3) after it last
-  matched, faded and tagged with why it stopped, so it doesn't vanish before you can look at it.
+- **Opportunity filter** (remembered): shows only coins made on pump.fun that dipped inside an
+  uptrend. A coin matches when all three hold:
+  1. **Traders**: at least `OPP_MIN_TRADERS` unique traders (default 100) in the last 60s.
+  2. **5m trending up**: market cap change over the last 5 minutes above 0.
+  3. **One big red candle recently**: at least one `OPP_CANDLE_SEC` candle (default 60s, clock
+     aligned like the token page's 1m candles) in the last `OPP_RED_MIN` minutes (default 5,
+     the forming candle included) closed `OPP_RED_PCT`% (default 15) or more below its open.
+     A candle opens at the previous close, so a gap down counts. The row shows the biggest one
+     ("red −18% 2m ago"); the tooltip shows how many there were.
+  The server applies it before ranking, so the list holds the matches themselves (up to 50), not
+  a filtered top 25. A coin that stops matching (fewer traders, 5m not up, or the red candle aged
+  out of the window) stays listed for `OPP_HOLD_MIN` minutes (default 3) after it last matched,
+  faded and tagged with why it stopped, so it doesn't vanish before you can look at it.
   Coins matching now sort first. Activity is always measured over 60s; the window toggle only
   changes the order, and a listed coin with no trades in a short window shows zeros instead of
-  dropping off. The 5m change comes from the server's own trades, so
-  the filter is empty for the first 5 minutes after the server starts. It ignores the origin
-  switch (always pump.fun coins); KPIs and the timeline still cover every pump.fun coin.
+  dropping off. The 5m change and the candles come from the server's own trades, so the filter
+  is empty for the first 5 minutes after the server starts. It ignores the origin switch (always
+  pump.fun coins); KPIs and the timeline still cover every pump.fun coin.
 - **Pause** (or press space) freezes the list so you can read it. Click any row to open the coin's
   token page in a new tab (so the board keeps running). The "Top coin" card, the alerts and the
   flow map's bubbles and list open coins the same way.
@@ -359,8 +365,10 @@ Programs that emit look-alike events in the same transaction (one produced a fak
 | `RPC_WS_URL` / `RPC_HTTP_URL` | Helius URLs | override to use any other Solana RPC |
 | `GMGN_API_KEY` | GMGN public test key | token page: older candles, holder counts, SOL/USD |
 | `HISTORY_MIN` | 30 | minutes of per-coin trade history for token pages |
-| `OPP_MIN_TX` | 50 | Opportunity filter: minimum transactions in the last 60s |
 | `OPP_MIN_TRADERS` | 100 | Opportunity filter: minimum unique traders in the last 60s |
+| `OPP_CANDLE_SEC` | 60 | Opportunity filter: candle size for the red candle check |
+| `OPP_RED_PCT` | 15 | Opportunity filter: a big red candle closes at least this % below its open |
+| `OPP_RED_MIN` | 5 | Opportunity filter: how recent the red candle must be, in minutes |
 | `OPP_HOLD_MIN` | 3 | Opportunity filter: minutes a coin stays listed after it stops matching |
 
 ## Limits

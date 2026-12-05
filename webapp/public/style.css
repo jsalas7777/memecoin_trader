@@ -209,7 +209,7 @@ h1 { font-size: 22px; margin: 0 0 4px; letter-spacing: -0.01em; }
   .al-row > :nth-child(4), .al-row > :nth-child(5), .al-row > :nth-child(9), .al-row > :nth-child(10) { display: none; }
 }
 
-/* Opportunity filter: pump.fun coins already down over 5 minutes that still trade a lot */
+/* Opportunity filter: busy pump.fun coins up over 5 minutes with a big red candle recently */
 .opp { font: inherit; color: var(--text-primary); background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
 .opp:hover { border-color: var(--good); }
 .opp[aria-pressed="true"] { background: var(--good); border-color: var(--good); color: #fff; }

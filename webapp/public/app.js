@@ -7,8 +7,9 @@ let windowSec = 1;
 let rankReal = false; // rank by real transactions (bots removed) instead of all transactions
 // only coins created on pump.fun (the server filters; shared with the flow map and alerts.js)
 let pumpOnly = localStorage.getItem("originFilter") === "pump";
-// Opportunity filter: pump.fun coins that already dumped (market cap down over 5 minutes) but still
-// trade a lot. The server filters (it implies "Made on pump.fun"); remembered across reloads.
+// Opportunity filter: pump.fun coins with a crowd of traders, trending up over 5 minutes, with one
+// big red candle recently (a dip in an uptrend). The server filters (it implies "Made on
+// pump.fun"); remembered across reloads.
 let oppOn = localStorage.getItem("boardFilter") === "opp";
 const boardMode = () => (oppOn ? "opp" : pumpOnly ? "pump" : "all");
 let paused = false;
@@ -139,7 +140,7 @@ function render(snap) {
     el._opp = oi;
     el.classList.toggle("held", !!oi && !oi.live);
     const otag = el.querySelector(".otag");
-    otag.textContent = !oi ? "" : oi.live ? `matching · ${fmtAgo(snap.now - oi.first)}` : `${oi.why} · ${fmtAgo(snap.now - oi.last)} ago`;
+    otag.textContent = !oi ? "" : oi.live ? `matching · ${redTag(oi, snap.now)}` : `${oi.why} · ${fmtAgo(snap.now - oi.last)} ago`;
     otag.className = `otag ${oi ? (oi.live ? "live" : "off") : ""}`;
     const img = el.querySelector("img");
     if (m?.image && img.dataset.src !== m.image) { img.dataset.src = m.image; img.src = m.image; img.hidden = false; el.querySelector(".ph").hidden = true; }
@@ -187,13 +188,19 @@ function render(snap) {
 // the Opportunity filter's rule, how many coins pass it, and why the list may be empty
 function renderOpp(o, shown) {
   if (!oppOn || !o) return;
-  const rule = `Made on pump.fun · <b>MC 5m below 0</b> · at least <b>${fmtInt(o.minTx)} tx</b> and <b>${fmtInt(o.minTraders)} traders</b> in the last 60s`;
+  const rule = `Made on pump.fun · <b>${fmtInt(o.minTraders)}+ traders</b> in the last 60s · <b>MC 5m above 0</b> · a <b>${fmtCandle(o.candleSec)} red candle of ${Math.round(o.redPct * 100)}%+</b> in the last ${o.redMin} min`;
   const warm = o.warmIn > 0 ? ` · 5m change needs 5 min of server history (<b>${Math.ceil(o.warmIn / 60)} min</b> left)` : "";
   const held = o.held ? ` · <b>${fmtInt(o.held)}</b> stopped matching, kept ${o.holdMin} min (faded)` : "";
   $("oppNote").innerHTML = `${rule}${warm} · <b>${fmtInt(o.n)}</b> matching now${held}`;
   $("empty").textContent = o.warmIn > 0 ? "Warming up: the 5 minute market cap change isn't ready yet."
-    : `No pump.fun coin is down over 5 minutes with this much activity right now (or in the last ${o.holdMin} min).`;
+    : `No busy pump.fun coin is up over 5 minutes with a big red candle right now (or in the last ${o.holdMin} min).`;
 }
+
+// "red −18% 2m ago": the biggest red candle (its start, so the age matches the chart's candle)
+function redTag(oi, now) {
+  return oi?.red ? `red ${Math.round(oi.red.chg * 100)}% ${fmtAgo(now - oi.red.t)} ago` : "";
+}
+const fmtCandle = (sec) => (sec % 60 ? `${sec}s` : `${sec / 60}m`);
 
 function oppTip(oi) {
   if (!oi) return "";
@@ -202,7 +209,9 @@ function oppTip(oi) {
     <div class="line"><span class="k">Status</span><span>${oi.live ? "<b>matching now</b>" : `stopped matching: <b>${esc(oi.why)}</b>`}</span></div>
     <div class="line"><span class="k">First matched</span><span>${fmtAgo(t - oi.first)} ago</span></div>
     ${oi.live ? "" : `<div class="line"><span class="k">Last matched</span><span>${fmtAgo(t - oi.last)} ago · leaves the list ${last?.opp?.holdMin} min after</span></div>`}
-    <div class="line"><span class="k">Last 60s</span><span>${fmtInt(oi.tx60)} tx · ${fmtInt(oi.traders60)} traders</span></div>`;
+    <div class="line"><span class="k">Last 60s</span><span>${fmtInt(oi.tx60)} tx · ${fmtInt(oi.traders60)} traders</span></div>
+    <div class="line"><span class="k">MC 5m</span><span>${oi.chg5 == null ? "—" : `${oi.chg5 > 0 ? "+" : ""}${Math.round(oi.chg5 * 100)}%`}</span></div>
+    <div class="line"><span class="k">Big red candle</span><span>${oi.red ? `${redTag(oi, t).slice(4)}${oi.reds > 1 ? ` (biggest of ${oi.reds})` : ""}` : "none in the window"}</span></div>`;
 }
 function fmtAgo(ms) {
   const sec = Math.max(0, Math.round(ms / 1000));

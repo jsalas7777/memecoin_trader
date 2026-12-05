@@ -32,10 +32,13 @@ const COMMITMENT = process.env.COMMITMENT || "processed"; // processed = fastest
 // public test key, which is shared by everyone and rate limited.
 const GMGN_KEY = process.env.GMGN_API_KEY || "gmgn_solbscbaseethmonadtron";
 const HISTORY_MIN = Number(process.env.HISTORY_MIN || 30); // per-coin trade history kept for token pages
-// Board's "Opportunity" filter: coins made on pump.fun that already dumped (market cap down
-// over the last 5 minutes) but still trade a lot. Activity is measured over the last 60s.
-const OPP_MIN_TX = Number(process.env.OPP_MIN_TX || 50); // transactions in the last 60s
+// Board's "Opportunity" filter: coins made on pump.fun that (1) have a crowd of traders,
+// (2) trend up over the last 5 minutes and (3) printed one big red candle recently: a dip
+// inside an uptrend.
 const OPP_MIN_TRADERS = Number(process.env.OPP_MIN_TRADERS || 100); // unique traders in the last 60s
+const OPP_CANDLE_MS = Number(process.env.OPP_CANDLE_SEC || 60) * 1000; // candle size (clock aligned, like the token page)
+const OPP_RED_PCT = Number(process.env.OPP_RED_PCT || 15) / 100; // a "big" red candle: close at least this far below open
+const OPP_RED_MS = Number(process.env.OPP_RED_MIN || 5) * 60_000; // "recently": candles in the last N minutes
 // A coin stays on the list this long after it last matched (faded, with the reason), so a coin
 // that bounces above 0 or goes quiet for a moment doesn't vanish before you can look at it.
 const OPP_HOLD_MS = Number(process.env.OPP_HOLD_MIN || 3) * 60_000;
@@ -509,9 +512,10 @@ setInterval(async () => {
 // ---------------------------------------------------------------- aggregation
 
 // pumpOnly: only coins created on pump.fun (the board's "Made on pump.fun" switch)
-// opp: the board's "Opportunity" filter (implies pumpOnly): only coins whose market cap is down
-// over the last 5 minutes and that had OPP_MIN_TX+ transactions and OPP_MIN_TRADERS+ traders in
-// the last 60s. KPIs and the timeline still cover every pump.fun coin; only the rows are filtered.
+// opp: the board's "Opportunity" filter (implies pumpOnly): only coins with OPP_MIN_TRADERS+
+// traders in the last 60s, market cap up over the last 5 minutes, and a red candle of
+// OPP_RED_PCT+ in the last OPP_RED_MIN minutes. KPIs and the timeline still cover every pump.fun
+// coin; only the rows are filtered.
 const boardMode = (pumpOnly, opp) => (opp ? "opp" : pumpOnly ? "pump" : "all");
 function snapshot(pumpOnly = false, opp = false) {
   if (opp) pumpOnly = true;
@@ -555,16 +559,18 @@ function snapshot(pumpOnly = false, opp = false) {
     });
   }
 
-  // Opportunity filter: active over the last 60s first (cheap), then the 5 minute change.
-  // Coins that matched in the last OPP_HOLD_MS stay listed (held), with why they stopped.
+  // Opportunity filter, cheapest check first: (1) traders over the last 60s, (2) 5m market cap
+  // change above 0, (3) a big red candle recently. Coins that matched in the last OPP_HOLD_MS
+  // stay listed (held), with why they stopped.
   let opp5 = null, oppInfo = null;
   if (opp) {
     opp5 = new Map(); // mint -> 5m market cap change, coins matching right now
     const last60 = perWindow[WINDOWS.indexOf(60)];
     for (const c of last60.values()) {
-      if (c.sigs.size < OPP_MIN_TX || c.traders.size < OPP_MIN_TRADERS) continue;
+      if (c.traders.size < OPP_MIN_TRADERS) continue;
       const v = mcChangeOf(c.mint)?.chg[5];
-      if (v != null && v < 0) opp5.set(c.mint, v);
+      if (v == null || v <= 0) continue;
+      if (bigRedOf(c.mint, now)?.n) opp5.set(c.mint, v);
     }
     for (const mint of opp5.keys()) {
       const h = oppHeld.get(mint);
@@ -573,13 +579,19 @@ function snapshot(pumpOnly = false, opp = false) {
     oppInfo = {};
     for (const [mint, h] of oppHeld) {
       if (now - h.last > OPP_HOLD_MS) { oppHeld.delete(mint); continue; }
-      const c = last60.get(mint), v = mcChangeOf(mint)?.chg[5];
+      const c = last60.get(mint), v = mcChangeOf(mint)?.chg[5], red = bigRedOf(mint, now);
       const why = opp5.has(mint) ? null : [
-        v != null && v >= 0 ? "5m back above 0" : null,
-        (c?.sigs.size || 0) < OPP_MIN_TX ? "fewer tx" : null,
         (c?.traders.size || 0) < OPP_MIN_TRADERS ? "fewer traders" : null,
-      ].filter(Boolean).join(", ") || "no 5m change";
-      oppInfo[mint] = { live: !why, why, first: h.first, last: h.last, tx60: c?.sigs.size || 0, traders60: c?.traders.size || 0 };
+        v == null ? "no 5m change" : v <= 0 ? "5m not up" : null,
+        red?.n ? null : "red candle aged out",
+      ].filter(Boolean).join(", ") || "stopped matching";
+      oppInfo[mint] = {
+        live: !why, why, first: h.first, last: h.last,
+        tx60: c?.sigs.size || 0, traders60: c?.traders.size || 0,
+        chg5: v ?? null,
+        red: red?.best || null, // the biggest red candle: {t: candle start, chg: close vs open}
+        reds: red?.n || 0, // how many big red candles in the window
+      };
     }
   }
   const rowOf = (c) => ({ mint: c.mint, tx: c.sigs.size, buys: c.buySigs.size, sells: c.sellSigs.size, traders: c.traders.size, sol: +c.sol.toFixed(6), realSol: +c.realSol.toFixed(6), clsSol: +c.clsSol.toFixed(6), realTx: c.realTx, venue: c.venues.has("pumpswap") ? "pumpswap" : "pump" });
@@ -630,9 +642,11 @@ function snapshot(pumpOnly = false, opp = false) {
       n: opp5.size, // coins matching right now
       held: Object.keys(oppInfo).length - opp5.size, // stopped matching, still listed
       holdMin: OPP_HOLD_MS / 60_000,
-      coins: oppInfo, // mint -> {live, why, first, last, tx60, traders60}
-      minTx: OPP_MIN_TX,
+      coins: oppInfo, // mint -> {live, why, first, last, tx60, traders60, chg5, red, reds}
       minTraders: OPP_MIN_TRADERS,
+      candleSec: OPP_CANDLE_MS / 1000,
+      redPct: OPP_RED_PCT,
+      redMin: OPP_RED_MS / 60_000,
       warmIn: mcLocal(5, now) ? 0 : Math.ceil((5 * 60_000 - (now - stats.since)) / 1000), // s until our own 5m change works
     },
   };
@@ -1209,6 +1223,44 @@ function histIndexAt(h, t) {
 function poolPriceAt(h, t) {
   for (let i = histIndexAt(h, t); i >= 0; i--) if (h[i].rs > 0 && h[i].rt > 0) return h[i].rs / h[i].rt;
   return null;
+}
+
+// Opportunity filter's "big red candle": clock-aligned OPP_CANDLE_MS candles of the pool price
+// over the last OPP_RED_MS (the current, still forming candle included). A candle opens at the
+// previous candle's close, so a gap down between candles counts too. Returns how many closed
+// OPP_RED_PCT+ below their open and the biggest one, or null without trade history.
+const bigRedCache = new Map(); // mint -> {at, r}
+function bigRedOf(mint, now) {
+  const c = bigRedCache.get(mint);
+  if (c && now - c.at < 1000) return c.r;
+  const r = computeBigRed(mint, now);
+  bigRedCache.set(mint, { at: now, r });
+  if (bigRedCache.size > 300) bigRedCache.delete(bigRedCache.keys().next().value);
+  return r;
+}
+function computeBigRed(mint, now) {
+  const h = hist.get(mint);
+  if (!h?.length) return null;
+  const from = Math.floor((now - OPP_RED_MS) / OPP_CANDLE_MS) * OPP_CANDLE_MS;
+  let prev = poolPriceAt(h, from - 1); // close before the window
+  let n = 0, best = null, bucket = null, open = null, close = null;
+  const flush = () => {
+    if (bucket == null || !open || !close) return;
+    const chg = close / open - 1;
+    if (chg > -OPP_RED_PCT) return;
+    n++;
+    if (!best || chg < best.chg) best = { t: bucket, chg: +chg.toFixed(4) };
+  };
+  for (let i = histIndexAt(h, from - 1) + 1; i < h.length; i++) {
+    const tr = h[i];
+    if (!(tr.rs > 0 && tr.rt > 0)) continue;
+    const p = tr.rs / tr.rt, b = Math.floor(tr.t / OPP_CANDLE_MS) * OPP_CANDLE_MS;
+    if (b !== bucket) { flush(); bucket = b; open = prev ?? p; }
+    close = p;
+    prev = p;
+  }
+  flush();
+  return { n, best };
 }
 
 function mcChangeOf(mint) {
